@@ -2,7 +2,9 @@
 
 # 南理工教务 MCP
 
-把南京理工大学教务系统和智慧团委接进任何支持 MCP 的 AI 客户端——课表、成绩、考试、学籍、培养方案、空闲教室、社团、志愿时长，一句中文就能问出来；反过来也能把课表写进 iCloud 日历、把成绩和培养方案写进备忘录。不用开浏览器、不用每次输密码。
+把南京理工大学教务系统和智慧团委接进任何支持 MCP 的 AI 客户端——课表、成绩、考试、学籍、培养方案、空闲教室、社团、志愿时长，一句中文就能问出来，不用开浏览器、不用每次输密码。
+
+仓库里另带两条 launchd 定时任务：把课表和考试推进 iCloud 日历、把成绩和培养方案写进备忘录。它们独立运行，不走 MCP。
 
 ## 装上之后，能这样问
 
@@ -114,32 +116,38 @@ chmod 600 ~/.config/njust/credential.json
 | `jw_activities` | 智慧团委：志愿活动，按状态（招募中 / 进行中 / 已结束）查询 |
 | `jw_volunteer_hours` | 智慧团委：我的志愿时长（逐活动 + 合计） |
 | `jw_zhtw_capture` | 抓智慧团委的模块令牌，首次使用或换设备时跑一次 |
-| `jw_sync_calendar` | 课表 + 考试 → iCloud 日历，逐条比对只改有差异的 |
-| `jw_sync_exams` | 只同步考试到日历，支持预演 |
-| `jw_watch_grades` | 成绩巡检 → 备忘录，有新成绩才写 |
-| `jw_sync_plan` | 培养方案 → 备忘录（固定一条，重复只重写） |
 | `jw_open_app` | 在 ego lite 里打开任意校园应用，复用已登录 SSO |
 | `jw_repair_sso` | 学工 SSO 自愈：密码重建 CASTGC 再注入浏览器 |
 
-### 写操作：日历与备忘录
+### 定时任务不在这 15 个 tool 里
 
-四个写操作分成两类，原因是 **macOS 的权限模型不一样**：
-
-| 目标 | 通道 | 能否直接调用 |
-|---|---|---|
-| iCloud 日历 | `~/Applications/CalendarBridge.app`（已授权的 EventKit 桥） | ✅ 直接跑 |
-| Apple 备忘录 | `osascript` | ❌ 必须借 launchd |
-
-沙箱 / Agent 进程调 `osascript` 写备忘录会被 TCC 拦（`-10004`），只有 launchd 启起来的进程才有 AppleEvent 权限。所以 `jw_watch_grades` 和 `jw_sync_plan` 的做法是：把命令写进 `~/.config/njust/pending-hook.sh`，再 `launchctl kickstart com.drivinggodj.njust-grades-sync` 让 launchd 代跑，然后从日志读结果。
-
-这要求先装好定时任务：
+「课表 + 考试 → iCloud 日历」「成绩 → 备忘录」「培养方案 → 备忘录」是**仓库内的独立程序**，由 launchd 触发，与 MCP 无关——它们本来就该无人值守地跑，塞进 tool 只会让每次调用阻塞会话、还要轮询日志。
 
 ```bash
-./scripts/install-launchd.sh          # 课表 + 考试，每小时
+./scripts/install-launchd.sh          # 课表 + 考试，每小时整点（本小时成功过则跳过）
 ./scripts/install-grades-launchd.sh   # 成绩巡检，每天 08:00
 ```
 
-装了之后这两条任务本身就够用了，MCP 的写操作 tool 主要用于「现在就想跑一次」。`jw_watch_grades` 传 `dryRun: true` 会绕过 launchd 直接读（不写备忘录，也就不受 TCC 限制）。
+| 任务 | 程序 | 日志 |
+|---|---|---|
+| 课表 + 考试 → 日历 | `scripts/run-daily.sh` | `~/Library/Logs/njust-schedule-sync/sync-*.log` |
+| 成绩巡检 → 备忘录 | `scripts/run-grades.sh` | `~/Library/Logs/njust-schedule-sync/grades-*.log` |
+
+想立刻跑一次：
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.drivinggodj.njust-schedule-sync
+launchctl kickstart -k gui/$(id -u)/com.drivinggodj.njust-grades-sync
+```
+
+两条路径的权限模型不同，改脚本时值得知道：
+
+| 目标 | 通道 | 沙箱进程能否直接写 |
+|---|---|---|
+| iCloud 日历 | `~/Applications/CalendarBridge.app`（已授权的 EventKit 桥） | ✅ 可以 |
+| Apple 备忘录 | `osascript` | ❌ 被 TCC 拦（`-10004`） |
+
+写备忘录必须有 AppleEvent 权限，只有 launchd 启起来的进程才有。要临时写一条，把脚本丢进 `~/.config/njust/pending-hook.sh` 再 `kickstart` 上面那个 grades 任务，`run-grades.sh` 会先跑它、跑完改名 `.done`。
 
 ### 智慧团委（社团 / 志愿）
 
