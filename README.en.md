@@ -102,6 +102,32 @@ Restart the client and ask "what classes do I have this week" to verify.
 | `jw_activities` | Youth League: volunteer activities by status (recruiting / ongoing / ended) |
 | `jw_volunteer_hours` | Youth League: my volunteer hours, per activity and total |
 | `jw_zhtw_capture` | Capture the Youth League module tokens — run once on a new machine |
+| `jw_sync_calendar` | Timetable + exams → iCloud Calendar, comparing entry by entry |
+| `jw_sync_exams` | Exams only → Calendar, with dry-run |
+| `jw_watch_grades` | Grade watch → Notes, writes only when a new grade appears |
+| `jw_sync_plan` | Degree plan → Notes (one fixed note, rewritten in place) |
+| `jw_open_app` | Open any campus app in ego lite, reusing the logged-in SSO |
+| `jw_repair_sso` | Revive the student-affairs SSO: rebuild CASTGC from password, inject into browser |
+
+### Write operations: Calendar and Notes
+
+The four write tools split into two groups because **macOS permission models differ**:
+
+| Target | Channel | Direct call |
+|---|---|---|
+| iCloud Calendar | `~/Applications/CalendarBridge.app` (authorized EventKit bridge) | ✅ yes |
+| Apple Notes | `osascript` | ❌ needs launchd |
+
+Sandboxed/agent processes calling `osascript` to write Notes are blocked by TCC (`-10004`); only launchd-spawned processes hold the AppleEvent permission. So `jw_watch_grades` and `jw_sync_plan` write the command into `~/.config/njust/pending-hook.sh` and `launchctl kickstart com.drivinggodj.njust-grades-sync`, then read the result back from the log.
+
+That means the scheduled jobs must be installed first:
+
+```bash
+./scripts/install-launchd.sh          # timetable + exams, hourly
+./scripts/install-grades-launchd.sh   # grade watch, daily 08:00
+```
+
+Once installed those jobs run on their own; the write tools mainly serve "run it right now". `jw_watch_grades` with `dryRun: true` skips launchd entirely (it reads grades without touching Notes, so TCC is not involved).
 
 ### Youth League (clubs / volunteering)
 

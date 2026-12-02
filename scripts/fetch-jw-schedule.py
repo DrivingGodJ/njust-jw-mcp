@@ -168,18 +168,33 @@ def do_capture(path):
     auto = os.path.join(here, "auto-login.py")
     if os.path.exists(auto):
         sys.stderr.write("尝试自动登录（纯 HTTP，不开浏览器）…\n")
-        r = subprocess.run([sys.executable, auto, "bkjw", "--capture", path],
-                           capture_output=True, text=True)
-        if r.returncode == 0 and os.path.exists(path):
-            sys.stderr.write("自动登录成功\n")
-            return True
-        sys.stderr.write("自动登录未成功：" + (r.stderr or r.stdout or "")[-300:] + "\n")
+        # 子进程必须带超时：无 GUI 上下文里挂住时没人管，会一路撞满外层超时
+        try:
+            r = subprocess.run([sys.executable, auto, "bkjw", "--capture", path],
+                               capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            sys.stderr.write("自动登录超时（90s），放弃\n")
+            r = None
+        if r is not None:
+            if r.returncode == 0 and os.path.exists(path):
+                sys.stderr.write("自动登录成功\n")
+                return True
+            sys.stderr.write("自动登录未成功（rc=%s）：%s\n"
+                             % (r.returncode, (r.stderr or r.stdout or "").strip()[-300:]))
     # 兜底：浏览器抓 cookie（只有密码登录也被挡住时才用得上）
+    # 默认关闭 —— launchd/锁屏状态下 ego-browser 的 CDP 会永久挂起，比抓不到更糟。
     script = os.path.join(here, "jw-capture.sh")
+    if os.environ.get("NJUST_ALLOW_BROWSER_FALLBACK") != "1":
+        sys.stderr.write("浏览器兜底已禁用（需要时置 NJUST_ALLOW_BROWSER_FALLBACK=1）\n")
+        return False
     if not os.path.exists(script):
         return False
     sys.stderr.write("回退到浏览器刷新 cookie…\n")
-    r = subprocess.run([script, path], capture_output=True, text=True)
+    try:
+        r = subprocess.run([script, path], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("浏览器抓 cookie 超时（60s），放弃\n")
+        return False
     if r.returncode != 0:
         sys.stderr.write((r.stderr or r.stdout or "")[-400:] + "\n")
     return os.path.exists(path)

@@ -38,6 +38,18 @@ const FETCH_ZHTW = path.join(SKILL, 'fetch-zhtw.py');
 const CAPTURE_ZHTW = path.join(SKILL, 'capture-zhtw.sh');
 const ZHTW_CACHE = path.join(os.homedir(), '.config', 'njust', 'zhtw-menu.json');
 
+// 写操作 / 自动化（从原 skill 收编）
+const RUN_DAILY = path.join(SKILL, 'run-daily.sh');       // 课表 + 考试 → iCloud 日历
+const SYNC_EXAMS = path.join(SKILL, 'sync-exams.py');     // 只要考试 → 日历
+const RUN_GRADES = path.join(SKILL, 'run-grades.sh');     // 成绩巡检 → 备忘录
+const SYNC_PLAN = path.join(SKILL, 'sync-plan-note.py');  // 培养方案 → 备忘录
+const OPEN_APP = path.join(SKILL, 'open-campus-app.sh');  // 打开任意校园应用
+const REPAIR_SSO = path.join(SKILL, 'repair-sso.sh');     // 学工 SSO 自愈
+
+const LOG_DIR = path.join(os.homedir(), 'Library', 'Logs', 'njust-schedule-sync');
+const GRADE_LABEL = 'com.drivinggodj.njust-grades-sync';
+const PENDING_HOOK = path.join(os.homedir(), '.config', 'njust', 'pending-hook.sh');
+
 const WD = ['一', '二', '三', '四', '五', '六', '日'];
 const ACTIVITY_STATUS = { yrz: '预热中', zmz: '招募中', jxz: '进行中', yjs: '已结束', all: '全部' };
 
@@ -103,8 +115,58 @@ async function fetchZhtw(cmd, extraArgs = []) {
   return { data, table, log: r.stderr.trim() };
 }
 
-function expandWeeks(courses, weeks) {
-  if (!weeks || !weeks.length) return courses;
+function localDay(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function tailLog(file, n = 30) {
+  try {
+    const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+    return lines.slice(-n).join('\n');
+  } catch {
+    return '';
+  }
+}
+
+function parseResult(log) {
+  const m = log.match(/RESULT=([a-z_]+)/);
+  return m ? m[1] : null;
+}
+
+/**
+ * 借 launchd 权限执行。
+ *
+ * 为什么要绕这一圈：WorkBuddy / 沙箱进程调 osascript 写 Apple 备忘录会被 TCC 拦（-10004），
+ * 只有 launchd 启起来的进程才有 AppleEvent 权限。run-grades.sh 预留了 pending-hook 钩子——
+ * 发现 ~/.config/njust/pending-hook.sh 就先跑它、跑完改名 .done。
+ * 日历写入走 CalendarBridge.app（EventKit 桥），不需要这条路，直接跑即可。
+ */
+async function kickstartGrades(hookBody) {
+  if (hookBody) {
+    fs.mkdirSync(path.dirname(PENDING_HOOK), { recursive: true });
+    fs.writeFileSync(PENDING_HOOK, hookBody, { mode: 0o755 });
+  }
+  const label = `gui/${process.getuid()}/${GRADE_LABEL}`;
+  const k = await run('/bin/launchctl', ['kickstart', '-k', label], 20000);
+  if (k.code !== 0) {
+    if (hookBody) { try { fs.unlinkSync(PENDING_HOOK); } catch {} }
+    throw new Error(
+      `launchctl kickstart 失败：${(k.stderr || k.stdout).trim() || `退出码 ${k.code}`}。` +
+        `多半是 ${GRADE_LABEL} 没加载，先跑一次 scripts/install-grades-launchd.sh`
+    );
+  }
+  const logPath = path.join(LOG_DIR, `grades-${localDay()}.log`);
+  let log = '';
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    log = tailLog(logPath, 40);
+    if (log.includes('=== 结束')) break;
+  }
+  return log;
+}
+
+function expandWeeks(courses, weeks) {  if (!weeks || !weeks.length) return courses;
   const want = new Set(weeks.map(Number));
   return courses.filter((c) => c.classWeek.some((w) => want.has(Number(w))));
 }
@@ -309,6 +371,94 @@ const TOOLS = [
       '重抓智慧团委的模块令牌（每个功能页的 me 参数，缓存在 ~/.config/njust/zhtw-menu.json）。' +
       '首次使用、换设备、或 jw_clubs / jw_activities 报「缓存里没有 xx 的令牌」时跑一次。' +
       '纯 HTTP 无法自动发现这些令牌，必须借一次浏览器读页面状态，约 10 秒。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        space: { type: 'string', description: 'ego 任务空间名，默认「南理工课表同步」' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'jw_sync_calendar',
+    description:
+      '把「本周 + 下周」课表和考试写进 iCloud「学习」日历。逐条比对，完全相同就什么都不做；有差异才增 / 改 / 删，' +
+      '只碰自己建的条目（同一开始时刻 + 标题含课程名才算同一条），不改你手工改过的标题。' +
+      '认证失效会先用密码静默重建会话再重试。约 5-15 秒；需要自愈时可能到 1 分钟。' +
+      '定时任务每小时已经跑一次，手动调用主要是「马上要看最新结果」。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        force: { type: 'boolean', description: '忽略「本小时已成功」标记强制执行，默认 true' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'jw_sync_exams',
+    description:
+      '只同步考试安排到 iCloud 日历（不动课表）。考试以学工侧为准——教务的考试接口有时为空而学工有数据。' +
+      'dryRun=true 时只报告会做什么，不写日历。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dryRun: { type: 'boolean', description: '预演，不写入日历' },
+        term: { type: 'string', description: '限定学期，如 2026-2027-1；省略则用当前学期' },
+        calendar: { type: 'string', description: '目标日历名，默认「学习」' },
+        alarm: { type: 'number', description: '提前多少分钟提醒，默认 60' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'jw_watch_grades',
+    description:
+      '成绩巡检：拉全部成绩与上次快照对比，有新成绩就写进 Apple 备忘录并弹通知，无变化则静默。' +
+      '后台每天 08:00 已经在跑，这个 tool 用于「现在就想查一次」。' +
+      '注意走 launchd 代跑——沙箱进程写备忘录会被 TCC 拦（-10004），所以结果从日志读，约 10-30 秒。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dryRun: { type: 'boolean', description: '预演：只读成绩不写备忘录，此模式直接跑、不经 launchd' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'jw_sync_plan',
+    description:
+      '把本科培养方案（逐学期课程 + 学分，已合并「同组多选一」的虚高学分）写进固定一条 Apple 备忘录。' +
+      '默认读本地缓存，refresh=true 才重新拉教务（约 9 秒）。同样走 launchd 代跑以避开 TCC。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean', description: '强制重新拉教务，不用缓存' },
+        dryRun: { type: 'boolean', description: '只打印概览，不写备忘录' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'jw_open_app',
+    description:
+      '在 ego lite 里打开任意校园应用（复用已登录的 SSO，不再逐页点菜单）。可指定深层链接，也可截图。' +
+      '返回 JSON 含 status / taskSpace / page，status 为 needs_user_login 时需要人工登录一次。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        space: { type: 'string', description: 'ego 任务空间名，默认「南理工课表同步」' },
+        app: { type: 'string', description: '校园应用名，默认「教务系统（师生端）」' },
+        deeplink: { type: 'string', description: '可选深层链接，进入应用后再跳转' },
+        screenshot: { type: 'string', description: '可选的绝对路径，进入后截图到该位置' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'jw_repair_sso',
+    description:
+      '学工（xg）SSO 自愈：用密码链路重建 CASTGC 再注入浏览器，避免每天人工在 ego lite 点一次登录。' +
+      '课表同步报 need_login 时用它。约 45 秒。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -541,6 +691,139 @@ async function callTool(name, args) {
     };
   }
 
+  if (name === 'jw_sync_calendar') {
+    const force = args.force !== false;
+    const argv = [RUN_DAILY];
+    if (force) argv.push('--force');
+    const r = await run('/bin/zsh', argv, 240000);
+    const log = tailLog(path.join(LOG_DIR, `sync-${localDay()}.log`), 40);
+    const HINT = {
+      0: '完成（含「学校维护 / 网络故障，本轮跳过」这类正常退出）',
+      2: 'SSO 过期且自动恢复失败，需要在 ego lite 里人工登录一次后重试',
+      3: '失败，看 log',
+    };
+    return {
+      ok: r.code === 0,
+      exitCode: r.code,
+      result: parseResult(log),
+      hint: HINT[r.code] || `退出码 ${r.code}`,
+      log,
+    };
+  }
+
+  if (name === 'jw_sync_exams') {
+    const argv = [SYNC_EXAMS];
+    if (args.dryRun) argv.push('--dry-run');
+    if (args.term) argv.push('--term', String(args.term));
+    if (args.calendar) argv.push('--calendar', String(args.calendar));
+    if (args.alarm) argv.push('--alarm', String(args.alarm));
+    const r = await run(PYTHON, argv, 120000);
+    const out = (r.stdout || '').trim();
+    // sync-exams.py 最后一行是 JSON 汇总
+    let summary = null;
+    const lastJson = out.split('\n').reverse().find((l) => l.trim().startsWith('{'));
+    if (lastJson) { try { summary = JSON.parse(lastJson); } catch {} }
+    return {
+      ok: r.code === 0,
+      exitCode: r.code,
+      dryRun: !!args.dryRun,
+      summary,
+      output: out.slice(-3000),
+      log: r.stderr.trim(),
+    };
+  }
+
+  if (name === 'jw_watch_grades') {
+    // dry-run 不写备忘录，TCC 不拦，直接跑更快
+    if (args.dryRun) {
+      const r = await run(PYTHON, [path.join(SKILL, 'sync-grades.py'), '--dry-run'], 120000);
+      return {
+        ok: r.code === 0,
+        exitCode: r.code,
+        dryRun: true,
+        output: (r.stdout || '').trim().slice(-3000),
+        log: r.stderr.trim(),
+      };
+    }
+    const log = await kickstartGrades(null);
+    const ok = log.includes('=== 结束（退出码 0）');
+    // 只摘本次运行的结论行，别把历史混进来
+    const seg = log.slice(Math.max(0, log.lastIndexOf('=== 成绩巡检开始 ===')));
+    return {
+      ok,
+      dryRun: false,
+      method: 'launchd',
+      summary: seg.split('\n').filter((l) => /无变化|新增|新成绩|维护|认证失败/.test(l)).join('\n'),
+      log: seg,
+    };
+  }
+
+  if (name === 'jw_sync_plan') {
+    const argv = [SYNC_PLAN];
+    if (args.refresh) argv.push('--refresh');
+    if (args.dryRun) argv.push('--dry-run');
+    if (args.dryRun) {
+      const r = await run(PYTHON, argv, 180000);
+      return {
+        ok: r.code === 0,
+        exitCode: r.code,
+        dryRun: true,
+        output: (r.stdout || '').trim().slice(-3000),
+        log: r.stderr.trim(),
+      };
+    }
+    // 写备忘录需要 launchd 的 AppleEvent 权限：塞进 pending-hook 让它代跑
+    const body = [
+      '#!/bin/zsh',
+      '# 由 njust-jw MCP 的 jw_sync_plan 临时写入，跑完 run-grades.sh 会自动改名 .done',
+      `exec ${PYTHON} ${SYNC_PLAN}${args.refresh ? ' --refresh' : ''} 2>&1`,
+      '',
+    ].join('\n');
+    const log = await kickstartGrades(body);
+    return {
+      ok: log.includes('=== 结束（退出码 0）'),
+      dryRun: false,
+      method: 'launchd',
+      summary: log,
+    };
+  }
+
+  if (name === 'jw_open_app') {
+    const argv = [
+      OPEN_APP,
+      args.space || '南理工课表同步',
+      args.app || '教务系统（师生端）',
+    ];
+    if (args.deeplink) argv.push(String(args.deeplink));
+    if (args.screenshot) argv.push(String(args.screenshot));
+    const r = await run('/bin/zsh', argv, 150000);
+    const out = (r.stdout || '').trim();
+    let data = null;
+    const lastJson = out.split('\n').reverse().find((l) => l.trim().startsWith('{'));
+    if (lastJson) { try { data = JSON.parse(lastJson); } catch {} }
+    return {
+      ok: r.code === 0 && (!data || data.status !== 'needs_user_login'),
+      exitCode: r.code,
+      status: data?.status ?? null,
+      space: data?.taskSpace ?? null,
+      page: data?.page ?? null,
+      screenshot: data?.screenshot ?? null,
+      output: out.slice(-2000),
+      log: r.stderr.trim(),
+    };
+  }
+
+  if (name === 'jw_repair_sso') {
+    const r = await run('/bin/zsh', [REPAIR_SSO, args.space || '南理工课表同步'], 150000);
+    return {
+      ok: r.code === 0,
+      exitCode: r.code,
+      hint: { 0: '已修好', 2: '需要人工介入（密码变更 / CAS 改版）', 3: '其他失败' }[r.code] || null,
+      output: (r.stdout || '').trim().slice(-2500),
+      log: r.stderr.trim(),
+    };
+  }
+
   throw new Error(`未知工具：${name}`);
 }
 
@@ -558,13 +841,15 @@ async function handle(msg) {
       result: {
         protocolVersion: params?.protocolVersion || '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'njust-jw', version: '1.4.0' },
+        serverInfo: { name: 'njust-jw', version: '1.5.0' },
         instructions:
           '南京理工大学教务系统（bkjw）：课表、成绩、考试安排、学籍、功能菜单。' +
           '数据比「南理学工+」准确。登录态可用 jw_refresh_login 纯 HTTP 全自动重建，不需要浏览器。' +
           '另含智慧团委（zhtw）：jw_clubs 社团、jw_activities 志愿活动、jw_volunteer_hours 志愿时长；' +
           '智慧团委的模块令牌纯 HTTP 拿不到，首次使用先调 jw_zhtw_capture。' +
-          '需要往日历里写时，配合 local-calendar MCP 使用。',
+          '写操作：jw_sync_calendar / jw_sync_exams 写 iCloud 日历，jw_watch_grades / jw_sync_plan 写 Apple 备忘录' +
+          '（备忘录必须借 launchd 代跑，否则被 TCC 拦）。' +
+          '需要往日历里写时，配合 local-calendar MCP 也可行。',
       },
     });
     return;

@@ -2,7 +2,7 @@
 
 # 南理工教务 MCP
 
-把南京理工大学教务系统接进任何支持 MCP 的 AI 客户端——课表、成绩、考试、学籍、培养方案、空闲教室，一句中文就能问出来，不用开浏览器、不用每次输密码。
+把南京理工大学教务系统和智慧团委接进任何支持 MCP 的 AI 客户端——课表、成绩、考试、学籍、培养方案、空闲教室、社团、志愿时长，一句中文就能问出来；反过来也能把课表写进 iCloud 日历、把成绩和培养方案写进备忘录。不用开浏览器、不用每次输密码。
 
 ## 装上之后，能这样问
 
@@ -85,6 +85,18 @@ chmod 600 ~/.config/njust/credential.json
 
 **可选环境变量**：`NJUST_JW_SCRIPTS`（覆盖脚本目录）、`NJUST_PYTHON`（指定 python 解释器）。
 
+### 准备 `data/`
+
+`data/` 放的是本机课表数据，不进仓库（含课程名、教师、教室）。仓库里只有 `*.example.json`，首次使用自己生成：
+
+| 文件 | 内容 | 怎么来 |
+|---|---|---|
+| `data/extra_courses.json` | 教务系统独有、学工接口查不到的课（体育、通用英语、国防通识等） | `./scripts/refresh-extra-courses.sh` |
+| `data/study_hall.json` | 晚自习这类自定义时段，默认空 | `./scripts/build-study-hall.py` |
+| `data/exclusions.json` | 手工排除的课程（如某周已取消的课） | 手写，格式见示例 |
+
+缺文件不影响其它功能——`sync-week.sh` 对每个文件都有 `[ -f ]` 判断，缺了就跳过。
+
 ## 工具一览
 
 | 工具 | 作用 |
@@ -102,6 +114,32 @@ chmod 600 ~/.config/njust/credential.json
 | `jw_activities` | 智慧团委：志愿活动，按状态（招募中 / 进行中 / 已结束）查询 |
 | `jw_volunteer_hours` | 智慧团委：我的志愿时长（逐活动 + 合计） |
 | `jw_zhtw_capture` | 抓智慧团委的模块令牌，首次使用或换设备时跑一次 |
+| `jw_sync_calendar` | 课表 + 考试 → iCloud 日历，逐条比对只改有差异的 |
+| `jw_sync_exams` | 只同步考试到日历，支持预演 |
+| `jw_watch_grades` | 成绩巡检 → 备忘录，有新成绩才写 |
+| `jw_sync_plan` | 培养方案 → 备忘录（固定一条，重复只重写） |
+| `jw_open_app` | 在 ego lite 里打开任意校园应用，复用已登录 SSO |
+| `jw_repair_sso` | 学工 SSO 自愈：密码重建 CASTGC 再注入浏览器 |
+
+### 写操作：日历与备忘录
+
+四个写操作分成两类，原因是 **macOS 的权限模型不一样**：
+
+| 目标 | 通道 | 能否直接调用 |
+|---|---|---|
+| iCloud 日历 | `~/Applications/CalendarBridge.app`（已授权的 EventKit 桥） | ✅ 直接跑 |
+| Apple 备忘录 | `osascript` | ❌ 必须借 launchd |
+
+沙箱 / Agent 进程调 `osascript` 写备忘录会被 TCC 拦（`-10004`），只有 launchd 启起来的进程才有 AppleEvent 权限。所以 `jw_watch_grades` 和 `jw_sync_plan` 的做法是：把命令写进 `~/.config/njust/pending-hook.sh`，再 `launchctl kickstart com.drivinggodj.njust-grades-sync` 让 launchd 代跑，然后从日志读结果。
+
+这要求先装好定时任务：
+
+```bash
+./scripts/install-launchd.sh          # 课表 + 考试，每小时
+./scripts/install-grades-launchd.sh   # 成绩巡检，每天 08:00
+```
+
+装了之后这两条任务本身就够用了，MCP 的写操作 tool 主要用于「现在就想跑一次」。`jw_watch_grades` 传 `dryRun: true` 会绕过 launchd 直接读（不写备忘录，也就不受 TCC 限制）。
 
 ### 智慧团委（社团 / 志愿）
 
@@ -129,7 +167,9 @@ chmod 600 ~/.config/njust/credential.json
 
 | 想了解什么 | 去哪里看 |
 | --- | --- |
+| 完整操作手册：两条定时任务的细节、退出码语义、TCC 坑、各类脚本的用法 | [操作手册](docs/HANDBOOK.md) |
 | 踩过的坑：CAS 加密细节、强智表单陷阱、学期下拉不全 | [技术笔记](docs/NOTES.md) |
+| 日历字段映射与幂等策略 | [日历同步](docs/schedule-and-calendar.md) |
 | 问题反馈 | [Issues](https://github.com/DrivingGodJ/njust-jw-mcp/issues) |
 
 MIT License。校内系统的接口细节随学校版本变化，欢迎提 issue 补充你遇到的差异。

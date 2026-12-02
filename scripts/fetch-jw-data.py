@@ -16,7 +16,7 @@
 
 用法:
     fetch-jw-data.py <kind> [--out PATH] [--cache PATH] [--auto-capture]
-                     [--semester YYYY-YYYY-1] [--course 关键词]
+                     [--semester 2026-2027-1] [--course 关键词]
                      [--years 4] [--start-year 2026]
 退出码: 0 成功 / 2 需要重新登录 / 3 其他错误
 """
@@ -35,6 +35,24 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_CACHE = os.path.expanduser("~/.config/njust/jw-cookie.json")
+# 刷新 cookie 的时间预算。手动跑无所谓，但从 launchd 跑必须有上限，
+# 否则挂住的子进程会一路撞到外层超时，日志里只剩一句 TimeoutExpired。
+AUTO_LOGIN_TIMEOUT = 90
+BROWSER_CAPTURE_TIMEOUT = 60
+
+# 学校维护/升级时，教务常回 200 + 维护页或空表。若当成"正常但没数据"，
+# 下游会把 0 条理解成"成绩/课程全没了"，清空快照甚至删日历。
+MAINT_PAT = re.compile(
+    r"系统维护|维护中|系统升级|正在维护|暂停服务|暂停访问|暂时无法|无法访问|"
+    r"服务不可用|系统繁忙|数据库(?:连接|维护)|请稍后(?:再)?(?:试|访问)|"
+    r"Service\s*Unavailable|Bad\s*Gateway|Internal\s*Server\s*Error|"
+    r"maintenance|upgrading",
+    re.I,
+)
+
+
+class ServiceDown(Exception):
+    """服务端在维护/异常，数据不可信 —— 不是认证问题，也不该重试打满。"""
 BASE = "https://bkjw.njust.edu.cn"
 MAIN = "/njlgdx/framework/main.jsp"
 
@@ -45,16 +63,6 @@ ROUTES = {
     "profile": ("GET", "/njlgdx/grxx/xsxx?Ves632DSdyV=NEW_XSD_XJCJ", MAIN),
     "modules": ("GET", MAIN, MAIN),
 }
-
-
-def current_semester():
-    """按当前日期推算学年学期：8 月起算新学年，1 月仍属上一学年第一学期。"""
-    now = datetime.datetime.now()
-    if now.month >= 8:
-        return "%d-%d-1" % (now.year, now.year + 1)
-    if now.month == 1:
-        return "%d-%d-1" % (now.year - 1, now.year)
-    return "%d-%d-2" % (now.year - 1, now.year)
 
 
 def strip_tags(s):
@@ -91,11 +99,20 @@ def request(cache, kind, data=None, path_override=None, method_override=None):
     if body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     req = urllib.request.Request(BASE + path, data=body, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        raw = r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        if e.code >= 500 or e.code == 429:
+            raise ServiceDown("教务 HTTP %d（疑似维护/过载）" % e.code) from e
+        raise
     text = raw.decode("utf-8", "replace")
     if 'type="password"' in text or "请先登录系统" in text:
         raise PermissionError("cookie 已失效，跳回登录页")
+    # 维护页通常仍是 200，且不含登录表单 —— 只能靠关键词认。
+    m = MAINT_PAT.search(text)
+    if m:
+        raise ServiceDown("教务返回维护页（命中「%s」，%d 字节）" % (m.group(0), len(raw)))
     return text, len(raw)
 
 
@@ -332,18 +349,38 @@ def do_capture(path):
     auto = os.path.join(here, "auto-login.py")
     if os.path.exists(auto):
         sys.stderr.write("尝试自动登录（纯 HTTP，不开浏览器）…\n")
-        r = subprocess.run([sys.executable, auto, "bkjw", "--capture", path],
-                           capture_output=True, text=True)
-        if r.returncode == 0 and os.path.exists(path):
-            sys.stderr.write("自动登录成功\n")
-            return True
-        sys.stderr.write("自动登录未成功：" + (r.stderr or r.stdout or "")[-300:] + "\n")
-    # 兜底：浏览器抓 cookie
+        sys.stderr.flush()
+        # 必须带超时：launchd 里没有终端，子进程一旦挂住就再没人管它，
+        # 会把整条成绩巡检拖到外层 180s 超时（2026-11-24/25 就是这样连挂两天）。
+        try:
+            r = subprocess.run([sys.executable, auto, "bkjw", "--capture", path],
+                               capture_output=True, text=True, timeout=AUTO_LOGIN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            sys.stderr.write("自动登录超时（%ds），放弃\n" % AUTO_LOGIN_TIMEOUT)
+            r = None
+        if r is not None:
+            if r.returncode == 0 and os.path.exists(path):
+                sys.stderr.write("自动登录成功\n")
+                return True
+            sys.stderr.write("自动登录未成功（rc=%s）：%s\n"
+                             % (r.returncode, (r.stderr or r.stdout or "").strip()[-300:]))
+    # 兜底：浏览器抓 cookie。默认关闭 —— 无 GUI 上下文（launchd/凌晨锁屏）时
+    # ego-browser 的 CDP 调用会永久挂起，比"抓不到"更糟。需要时显式置
+    # NJUST_ALLOW_BROWSER_FALLBACK=1。
     script = os.path.join(here, "jw-capture.sh")
+    if os.environ.get("NJUST_ALLOW_BROWSER_FALLBACK") != "1":
+        sys.stderr.write("浏览器兜底已禁用（需要时置 NJUST_ALLOW_BROWSER_FALLBACK=1）\n")
+        return False
     if not os.path.exists(script):
         return False
     sys.stderr.write("回退到浏览器刷新 cookie…\n")
-    r = subprocess.run([script, path], capture_output=True, text=True)
+    sys.stderr.flush()
+    try:
+        r = subprocess.run([script, path], capture_output=True, text=True,
+                           timeout=BROWSER_CAPTURE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("浏览器抓 cookie 超时（%ds），放弃\n" % BROWSER_CAPTURE_TIMEOUT)
+        return False
     if r.returncode != 0:
         sys.stderr.write((r.stderr or r.stdout or "")[-400:] + "\n")
     return os.path.exists(path)
@@ -355,7 +392,7 @@ def main():
     ap.add_argument("--out", default="")
     ap.add_argument("--cache", default=DEFAULT_CACHE)
     ap.add_argument("--auto-capture", action="store_true")
-    ap.add_argument("--semester", default="", help="开课学期，如 2027-2028-1；空=全部")
+    ap.add_argument("--semester", default="", help="开课学期，如 2026-2027-1；空=全部")
     ap.add_argument("--course", default="", help="课程名称关键词")
     ap.add_argument("--path", default="", help="kind=page 时的站内路径，必须 /njlgdx/ 开头")
     ap.add_argument("--method", default="GET", help="kind=page 时的请求方法 GET/POST")
@@ -382,7 +419,7 @@ def main():
     if args.kind == "classrooms":
         wk = args.week or 1
         form = {
-            "xnxqh": args.semester or current_semester(),
+            "xnxqh": args.semester or "2026-2027-1",
             "skyx": "",
             "xqid": args.campus,
             "jzwid": "",
@@ -458,6 +495,12 @@ def main():
         except PermissionError as e2:
             sys.stderr.write("刷新后仍失败：%s\n" % e2)
             return 2
+        except ServiceDown as e2:
+            sys.stderr.write("服务端不可用：%s\n判定为维护/异常，本次不做任何写入。\n" % e2)
+            return 4
+    except ServiceDown as e:
+        sys.stderr.write("服务端不可用：%s\n判定为维护/异常，本次不做任何写入。\n" % e)
+        return 4
     except Exception as e:
         sys.stderr.write("请求失败：%s: %s\n" % (type(e).__name__, e))
         return 3
@@ -470,6 +513,9 @@ def main():
 
     if args.kind == "plan":
         terms = text  # plan 的 attempt 返回的是 (terms, bytes) 而非 HTML
+        if sum(t["count"] for t in terms) == 0:
+            sys.stderr.write("培养方案解析 0 条，疑似维护或接口改版\n")
+            return 4
         payload.update({
             "count": sum(t["count"] for t in terms),
             "totalCredits": round(sum(t["credits"] for t in terms), 1),

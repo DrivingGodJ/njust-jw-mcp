@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""把学工（xg）考试安排同步进本地「学习」日历（iCloud 自动同步到手机）。
+
+数据源：scripts/fetch-exam-xg.py 用的同一份模板缓存
+       ~/.config/njust/exam-template.json（含 H-Zove-Token，0600）
+写日历：~/Applications/CalendarBridge.app（已授权的 EventKit 桥），不经 AppleScript
+
+幂等策略：
+  - 先在目标窗口内读出已有事件；同一开始时刻且标题包含课程名 → 视为同一条，
+    只更新「地点 / 备注 / 提醒」，**不改标题**（用户可能手工改过，如加「期中」）。
+  - 找不到 → 新建，标题 `<课程名> 考试`。
+  - 只碰自己建的：匹配条件必须同时满足「时刻相同 + 标题含课程名」。
+
+用法：
+  sync-exams.py --dry-run                 # 只看会做什么
+  sync-exams.py                           # 实际执行
+  sync-exams.py --calendar 学习 --alarm 60
+  sync-exams.py --term 2026-2027-1 --dry-run
+退出码：0 正常 / 2 认证失效 / 3 其他错误 / 4 学校维护（数据不可信，不做任何改动）
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+TPL = os.path.expanduser('~/.config/njust/exam-template.json')
+CB = os.path.expanduser('~/.workbuddy/mcp-servers/local-calendar/cb.sh')
+SKIP_HEADERS = {'referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
+                'origin', 'content-length', 'accept-encoding', 'connection'}
+
+TAG = '南理学工+'
+
+# 学校维护/异常页面的特征词。命中即判「数据不可信」→ 退出码 4（不是 3 真故障，
+# 也不该触发 repair_sso / 自动重捕 —— 认证没坏，是服务端在升级）。
+MAINT_PAT = re.compile(
+    r"系统维护|维护中|系统升级|正在维护|暂停服务|暂停访问|暂时无法|无法访问|"
+    r"服务不可用|系统繁忙|数据库(?:连接|维护)|请稍后(?:再)?(?:试|访问)|"
+    r"Service\s*Unavailable|Bad\s*Gateway|Internal\s*Server\s*Error|"
+    r"maintenance|upgrading", re.I)
+
+
+def arg(name, default=None):
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('--'):
+            return sys.argv[i + 1]
+        return True
+    return default
+
+
+def _request():
+    tpl = json.load(open(TPL))
+    headers = {k: v for k, v in tpl['headers'].items() if k.lower() not in SKIP_HEADERS}
+    body = tpl.get('postData') or '{}'
+    req = urllib.request.Request(tpl['url'], data=body.encode(), headers=headers, method='POST')
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, r.read().decode('utf-8')
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode('utf-8', 'replace')
+
+
+def fetch_exams(retry=True):
+    if not os.path.exists(TPL):
+        raise SystemExit('模板不存在：%s（需先用浏览器捕获一次考试接口）' % TPL)
+    try:
+        status, raw = _request()
+    except Exception as e:
+        print('[ERR] 请求失败：%s' % e, file=sys.stderr)
+        raise SystemExit(3)
+    # 5xx / 429 直接判维护，避免被当成认证失效去重捕（维护期重捕必然失败）
+    if status >= 500 or status == 429:
+        print('[MAINT] 服务端不可用（HTTP %d），判定为维护/异常，本次不同步' % status,
+              file=sys.stderr)
+        raise SystemExit(4)
+    if status in (401, 403):
+        if retry and bool(arg('--auto-recapture', False)):
+            cap = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'capture-exam.sh')
+            print('[AUTH] 401，尝试自动重捕…', file=sys.stderr)
+            p = subprocess.run([cap], capture_output=True, text=True, timeout=180)
+            if p.returncode == 0:
+                try:
+                    status, raw = _request()
+                except Exception as e:
+                    print('[ERR] 请求失败：%s' % e, file=sys.stderr)
+                    raise SystemExit(3)
+            else:
+                print('[AUTH] 自动重捕失败：%s' % (p.stderr or '').strip()[:160], file=sys.stderr)
+        if 401 <= status <= 403:
+            print('[AUTH] 认证失效（HTTP %d），需重新捕获考试接口' % status, file=sys.stderr)
+            raise SystemExit(2)
+    try:
+        j = json.loads(raw)
+    except Exception:
+        hit = MAINT_PAT.search(raw)
+        if hit:
+            print('[MAINT] 返回维护页（命中「%s」，%d 字节），本次不同步'
+                  % (hit.group(0), len(raw)), file=sys.stderr)
+            raise SystemExit(4)
+        print('[ERR] 返回非 JSON（HTTP %d）' % status, file=sys.stderr)
+        raise SystemExit(3)
+    msg = str(j.get('message') or j.get('msg') or '')
+    if msg and MAINT_PAT.search(msg):
+        print('[MAINT] 接口返回维护提示「%s」，本次不同步' % msg[:60], file=sys.stderr)
+        raise SystemExit(4)
+    return (j.get('data') or [])
+
+
+def parse_window(exam):
+    """从 examDate + examTime 推出 (start, end)。"""
+    date_s = (exam.get('examDate') or '').strip()
+    time_s = (exam.get('examTime') or '').strip()
+    m = re.search(r'(\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2})\s*[~-]\s*(\d{1,2}):(\d{2})', time_s)
+    if m:
+        d = m.group(1)
+        st = datetime.strptime('%s %s:%s' % (d, m.group(2), m.group(3)), '%Y-%m-%d %H:%M')
+        en = datetime.strptime('%s %s:%s' % (d, m.group(4), m.group(5)), '%Y-%m-%d %H:%M')
+        if en <= st:
+            en += timedelta(days=1)
+        return st, en
+    m = re.search(r'(\d{1,2}):(\d{2})\s*[~-]\s*(\d{1,2}):(\d{2})', time_s)
+    if m and date_s:
+        st = datetime.strptime('%s %s:%s' % (date_s, m.group(1), m.group(2)), '%Y-%m-%d %H:%M')
+        en = datetime.strptime('%s %s:%s' % (date_s, m.group(3), m.group(4)), '%Y-%m-%d %H:%M')
+        if en <= st:
+            en += timedelta(days=1)
+        return st, en
+    if date_s:
+        st = datetime.strptime(date_s, '%Y-%m-%d').replace(hour=9)
+        return st, st + timedelta(hours=2)
+    return None, None
+
+
+def bridge(command, args):
+    p = subprocess.run([CB, command, json.dumps(args, ensure_ascii=False)],
+                       capture_output=True, text=True, timeout=40)
+    if p.returncode != 0:
+        raise RuntimeError('CalendarBridge %s 失败：%s' % (command, (p.stderr or '').strip()[:200]))
+    return json.loads(p.stdout or '{}')
+
+
+def iso_to_local(s):
+    # "2026-11-18T08:00:00Z" -> 本地时间（naive）
+    try:
+        return (datetime.strptime(s, '%Y-%m-%dT%H:%M:%SZ')
+                .replace(tzinfo=timezone.utc)
+                .astimezone()
+                .replace(tzinfo=None))
+    except Exception:
+        return None
+
+
+def is_same_exam(ev, course):
+    """同一开始时刻下，判断这条事件是不是这场考试。
+    用户手工建的很可能是「高数期中考试」这类简称，不能只靠课程全名匹配。"""
+    t = (ev.get('title') or '')
+    if course and course in t:
+        return True
+    # 手工条目通常带「考试 / 考」字样；课程表事件不会
+    if '考试' in t or '考' in t:
+        return True
+    n = (ev.get('notes') or '')
+    return TAG in n
+
+
+def main():
+    dry = bool(arg('--dry-run', False))
+    calendar = arg('--calendar', '学习')
+    alarm = int(arg('--alarm', 60))
+    term_filter = arg('--term', None)
+
+    exams = fetch_exams()
+    if term_filter and term_filter is not True:
+        exams = [e for e in exams if e.get('schoolYearTerm') == term_filter]
+    if not exams:
+        print(json.dumps({'result': 'no_exam', 'count': 0}, ensure_ascii=False))
+        return 0
+
+    plan = []
+    for e in exams:
+        st, en = parse_window(e)
+        if not st:
+            print('[WARN] 跳过无法解析时间的考试：%s %s' % (e.get('examCourseName'), e.get('examDate')), file=sys.stderr)
+            continue
+        course = (e.get('examCourseName') or '未命名课程').strip()
+        plan.append({
+            'course': course,
+            'start': st,
+            'end': en,
+            'location': (e.get('examRoomName') or '').strip(),
+            'notes': '\n'.join(x for x in [
+                '座位号 %s' % e['seatNo'] if e.get('seatNo') else None,
+                '课程编号 %s' % e['courseNo'] if e.get('courseNo') else None,
+                '教学班 %s' % e['examSessionName'] if e.get('examSessionName') else None,
+                '来源：%s' % TAG,
+            ] if x),
+            'raw': e,
+        })
+
+    lo = min(p['start'] for p in plan) - timedelta(days=2)
+    hi = max(p['end'] for p in plan) + timedelta(days=3)
+    # 读窗口内已有事件（不传 calendar 会读所有，这里限定目标日历）
+    try:
+        existing = bridge('events', {
+            'calendar': calendar,
+            'start': lo.strftime('%Y-%m-%d %H:%M'),
+            'end': hi.strftime('%Y-%m-%d %H:%M'),
+        }).get('events') or []
+    except Exception as ex:
+        print('[ERR] 读取日历失败：%s' % ex, file=sys.stderr)
+        return 3
+
+    existing_norm = []
+    for ev in existing:
+        st = iso_to_local(ev.get('start') or '')
+        if st:
+            existing_norm.append((st.replace(second=0, microsecond=0), ev))
+
+    actions = []
+    for p in plan:
+        key = p['start'].replace(second=0, microsecond=0)
+        hit = None
+        for st, ev in existing_norm:
+            if abs((st - key).total_seconds()) <= 120 and is_same_exam(ev, p['course']):
+                hit = ev
+                break
+        if hit:
+            need = ((hit.get('location') or '') != p['location']
+                    or (hit.get('notes') or '') != p['notes'])
+            actions.append({'action': 'update' if need else 'skip', 'course': p['course'],
+                            'id': hit.get('id'), 'title': hit.get('title'),
+                            'start': p['start'].strftime('%Y-%m-%d %H:%M')})
+            if need and not dry:
+                bridge('update', {'id': hit['id'], 'location': p['location'],
+                                  'notes': p['notes'], 'alarmMinutesBefore': alarm})
+        else:
+            actions.append({'action': 'create', 'course': p['course'],
+                            'title': p['course'] + ' 考试',
+                            'start': p['start'].strftime('%Y-%m-%d %H:%M'),
+                            'end': p['end'].strftime('%Y-%m-%d %H:%M'),
+                            'location': p['location']})
+            if not dry:
+                bridge('create', {
+                    'calendar': calendar,
+                    'title': p['course'] + ' 考试',
+                    'start': p['start'].strftime('%Y-%m-%d %H:%M'),
+                    'end': p['end'].strftime('%Y-%m-%d %H:%M'),
+                    'location': p['location'],
+                    'notes': p['notes'],
+                    'alarmMinutesBefore': alarm,
+                })
+
+    summary = {
+        'result': 'dry-run' if dry else 'done',
+        'count': len(plan),
+        'existingInWindow': len(existing_norm),
+        'created': sum(1 for a in actions if a['action'] == 'create'),
+        'updated': sum(1 for a in actions if a['action'] == 'update'),
+        'skipped': sum(1 for a in actions if a['action'] == 'skip'),
+        'calendar': calendar,
+        'actions': actions,
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

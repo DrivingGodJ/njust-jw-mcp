@@ -9,3 +9,9 @@ jw-cookie.json
 *.cookie
 *.jar.txt
 .env
+
+# data/ 里是本机课表数据（课程名、教师、教室）与个人排除规则，不进公开仓库。
+# 首次使用按 README「准备 data/」一节自己生成；脚本对缺失文件有容错。
+data/extra_courses.json
+data/study_hall.json
+data/exclusions.json

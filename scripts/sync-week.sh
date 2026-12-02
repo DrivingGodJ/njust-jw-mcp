@@ -1,0 +1,163 @@
+#!/bin/zsh
+# 南理工课表日更：抓「本周 + 下周」课表，与 iCloud 日历逐条比对，
+# 完全相同则不做任何操作；有差异才增/改/删。
+#
+# 用法:
+#   scripts/sync-week.sh
+#
+# 可覆盖的环境变量:
+#   NJUST_SYNC_SPACE     任务空间名（默认「南理工课表同步」）
+#   NJUST_SYNC_CALENDAR  日历集合（默认 work = 「学习」）
+#   NJUST_PYTHON         指定 python3
+#
+# 退出码: 0 = 正常（含「有差异并已对齐」）/ 2 = 校园 SSO 过期需人工登录 / 3 = 其他失败
+#         4 = 学校维护（数据不可信，不做同步）/ 5 = 网络层故障（非认证问题，稍后重试）
+
+set -u
+
+SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SPACE="${NJUST_SYNC_SPACE:-南理工课表同步}"
+CAL="${NJUST_SYNC_CALENDAR:-学习}"            # 日历显示名（EventKit 后端按名字定位）
+PY="${NJUST_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
+EGO="${EGO_BROWSER_BIN:-$HOME/.local/bin/ego-browser}"
+export EGO_BROWSER_BIN="$EGO"   # 传给子脚本；launchd 环境下 PATH 里没有 ego-browser
+
+# 1) 算出本周与下周（第 1 周周一 = 2026-08-24）
+WEEKS="$("$PY" - <<'PYEOF'
+from datetime import date
+W1 = date(2026, 8, 24)
+TOTAL_WEEKS = 21
+w = (date.today() - W1).days // 7 + 1
+w = max(1, min(w, TOTAL_WEEKS))
+ws = [w] + ([w + 1] if w + 1 <= TOTAL_WEEKS else [])
+print(",".join(str(x) for x in ws))
+PYEOF
+)"
+
+if [ -z "$WEEKS" ]; then
+  echo "RESULT=error 无法计算周次"
+  exit 3
+fi
+echo "周次: $WEEKS  （今天 $(date +%Y-%m-%d)）"
+
+TMPDIR_SYNC="$(mktemp -d /tmp/njust-sync-XXXXXX)"
+trap 'rm -rf "$TMPDIR_SYNC"' EXIT
+OUT="$TMPDIR_SYNC/schedule.json"
+
+# 2) 先走纯 HTTP（不开浏览器）；失败再回退浏览器路径
+HTTP_OUT="$TMPDIR_SYNC/http.log"
+http_rc=0
+"$PY" "$SKILL_DIR/scripts/fetch-schedule-http.py" --weeks "$WEEKS" --auto-recapture \
+  --out "$OUT" > "$HTTP_OUT" 2>&1 || http_rc=$?
+
+if [ "$http_rc" -eq 0 ] && [ -s "$OUT" ]; then
+  echo "获取: 纯 HTTP（无浏览器）"
+else
+  # 退出码 4 = 学工接口在维护/异常（网关回维护页、5xx、或整批 0 条）。
+  # 这时候浏览器路径也没用：登录得进去、数据还是空的，而且空数据会让
+  # 下游把日历里的课全删掉。所以直接放弃本轮，一小时后再看。
+  if [ "$http_rc" -eq 4 ]; then
+    tail -3 "$HTTP_OUT" | sed 's/^/  /'
+    echo "RESULT=maintenance 学校接口在维护/异常，本次跳过（不动日历、不重试）"
+    exit 4
+  fi
+  # 退出码 5 = 网络层故障（TLS 握手被掐断、连接重置、超时）。
+  # 这类错误和认证无关：CASTGC 往往还在有效期内，跑 repair-sso 纯属浪费 45 秒，
+  # 还可能把本就不稳的链路压得更慢（2026-12-01 20:00、12-02 00:00 各一次）。
+  # 直接让上游「等一会儿再试」，什么都别修。
+  if [ "$http_rc" -eq 5 ]; then
+    tail -3 "$HTTP_OUT" | sed 's/^/  /'
+    echo "RESULT=network 网络层故障（非认证问题），本次跳过，稍后自动重试"
+    exit 5
+  fi
+  if [ "$http_rc" -eq 2 ]; then
+    echo "HTTP 认证失效（网关 token 过期）"
+  else
+    echo "HTTP 路径失败（退出码 $http_rc）"
+    tail -3 "$HTTP_OUT" | sed 's/^/  /'
+  fi
+
+  # ⚠️ 不要在这里直接回退浏览器。
+  # 浏览器路径「能成功」会掩盖 token 过期，导致 token 永远不刷新、
+  # 于是一直走浏览器（2026-11-23 全天就是这种隐性降级）。
+  # 正确做法：先让上游自愈（repair-sso + 重捕 token）再重试 HTTP；
+  # 只有上游重试时显式允许（NJUST_ALLOW_BROWSER_FALLBACK=1）才走浏览器兜底。
+  if [ "${NJUST_ALLOW_BROWSER_FALLBACK:-0}" != "1" ]; then
+    echo "RESULT=need_repair 认证失效，交由上游自愈后重试"
+    exit 2
+  fi
+
+  echo "回退浏览器路径（兜底）"
+
+  if [ ! -x "$EGO" ]; then
+    echo "RESULT=error 找不到 ego-browser: $EGO"
+    exit 3
+  fi
+
+  open_res="$("$SKILL_DIR/scripts/open-campus-app.sh" "$SPACE" '南理学工+' 'https://xg.njust.edu.cn/courseSchedule/course/list' 2>&1)"
+
+  if printf '%s' "$open_res" | grep -q 'needs_user_login'; then
+    echo "RESULT=need_login 南理工统一身份认证已过期，需要人工登录一次校园门户。"
+    echo "处理：打开 ego lite，在任务空间「$SPACE」里完成登录后，重跑本脚本即可。"
+    exit 2
+  fi
+  if ! printf '%s' "$open_res" | grep -q '"status":"ok"'; then
+    echo "RESULT=error 打开课表页失败："
+    printf '%s\n' "$open_res" | tail -5
+    exit 3
+  fi
+
+  open_route="$(printf '%s' "$open_res" | sed -n 's/.*"route":"\([a-z]*\)".*/\1/p')"
+  open_closed="$(printf '%s' "$open_res" | sed -n 's/.*"closedTabs":\([0-9]*\).*/\1/p')"
+  echo "打开课表页：route=${open_route:-?} 回收冗余标签=${open_closed:-0}"
+
+  fetch_res="$("$SKILL_DIR/scripts/fetch-schedule.sh" "$SPACE" "$OUT" "$WEEKS" 2>&1)"
+  if [ ! -s "$OUT" ]; then
+    echo "RESULT=error 抓取课表失败："
+    printf '%s\n' "$fetch_res" | tail -5
+    exit 3
+  fi
+  echo "获取: 浏览器（$SPACE）"
+fi
+
+# 4) 与日历比对：相同不动，有差异才替换
+#    --extra 是「学工接口抓不到但日历里应该有」的事件，必须带上：
+#      data/extra_courses.json  教务系统独有课程（体育/英语等）
+#      data/study_hall.json     晚自习（自定义时段）
+#    不带的话它们会被同步逻辑当成多余事件删掉。
+EXTRA_ARGS=()
+for f in "$SKILL_DIR/data/extra_courses.json" "$SKILL_DIR/data/study_hall.json"; do
+  [ -f "$f" ] && EXTRA_ARGS+=(--extra "$f")
+done
+
+# 排除规则（已调课/取消的课，如「工业设计概论 周五」）：必须带上，
+# 否则这些课会被同步逻辑按课表数据重新写回日历。
+EXCLUDE_ARGS=()
+for f in "$SKILL_DIR/data/exclusions.json"; do
+  [ -f "$f" ] && EXCLUDE_ARGS+=(--exclude "$f")
+done
+
+sync_res="$("$PY" "$SKILL_DIR/scripts/sync-schedule-eventkit.py" \
+  --sync --json "$OUT" --weeks "$WEEKS" --calendar "$CAL" "${EXTRA_ARGS[@]}" "${EXCLUDE_ARGS[@]}" 2>&1)"
+rc=$?
+
+case "$rc" in
+  0)
+    printf '%s\n' "$sync_res"
+    echo "RESULT=nochange 课表与日历一致，未做任何操作。"
+    ;;
+  10)
+    printf '%s\n' "$sync_res"
+    echo "RESULT=updated 已按最新课表对齐日历。"
+    ;;
+  4)
+    printf '%s\n' "$sync_res"
+    echo "RESULT=maintenance 同步被判为数据不可信，已放弃（未改动日历）"
+    exit 4
+    ;;
+  *)
+    printf '%s\n' "$sync_res"
+    echo "RESULT=error 同步失败（退出码 $rc）"
+    exit 3
+    ;;
+esac
