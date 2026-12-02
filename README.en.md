@@ -98,6 +98,24 @@ Restart the client and ask "what classes do I have this week" to verify.
 | `jw_modules` | Available menu entries, useful before adding a new feature |
 | `jw_page` | Generic in-system page fetch: title, tables, links, text |
 | `jw_refresh_login` | Rebuild the session (falls back to a browser only if needed) |
+| `jw_clubs` | Youth League: all student clubs / my clubs, filter by category or keyword |
+| `jw_activities` | Youth League: volunteer activities by status (recruiting / ongoing / ended) |
+| `jw_volunteer_hours` | Youth League: my volunteer hours, per activity and total |
+| `jw_zhtw_capture` | Capture the Youth League module tokens — run once on a new machine |
+
+### Youth League (clubs / volunteering)
+
+`bkjw` and `zhtw` are two separate backends. On `zhtw.njust.edu.cn`, every feature page carries its own `me` token (a base64 uuid) in the menu, and requests must include `?.me=<that module's me>`. With only the login session you always get `{"code":-99,"msg":"您没有权限操作！"}`.
+
+Those tokens cannot be obtained over plain HTTP — the menu endpoint is guarded by the same check. So the first run borrows a browser once and reads them out of the page's Pinia store:
+
+```bash
+./scripts/capture-zhtw.sh          # task space "南理工课表同步" by default, ~10s
+```
+
+They are written to `~/.config/njust/zhtw-menu.json` (mode 600). `me` is a long-lived per-user-per-module token: it survives new sessions and re-issued CAS tickets, and only needs recapturing after a password change or permission change.
+
+One more trap: the two API families use different pagination parameter names, and passing them in the body is silently ignored — you always get page 1. Clubs use query `pageIndex`/`pageSize`, volunteer activities use `page`/`limit`. The scripts already handle this.
 
 ## Boundaries
 

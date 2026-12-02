@@ -1,6 +1,8 @@
 node_modules/
 .DS_Store
 *.log
+__pycache__/
+*.pyc
 # 任何本地凭据都不要进仓库
 credential.json
 jw-cookie.json
