@@ -1,26 +1,32 @@
 {
   "name": "njust-jw-mcp",
-  "version": "1.5.1",
-  "description": "南京理工大学教务与智慧团委 MCP 服务器：课表、成绩、考试、学籍、培养方案、空闲教室、社团、志愿活动与志愿时长，纯 HTTP 登录无需浏览器。课表/考试到日历、成绩到备忘录的同步由仓库内的 launchd 定时任务负责。",
+  "version": "2.0.0",
+  "description": "南京理工大学教务与智慧团委 MCP 服务器（课表、成绩、考试、学籍、培养方案、空闲教室、社团、志愿活动与志愿时长），纯 HTTP 登录无需浏览器；配套 njust-campus-automation skill 负责 launchd 定时同步。",
   "type": "module",
   "bin": {
-    "njust-jw-mcp": "./index.mjs"
+    "njust-jw-mcp": "./mcp/index.mjs"
   },
-  "main": "./index.mjs",
+  "main": "./mcp/index.mjs",
+  "scripts": {
+    "test": "node --test tests/mcp.test.mjs && python3 -m unittest discover -s tests"
+  },
   "files": [
     "index.mjs",
-    "scripts/"
+    "mcp/",
+    "skills/njust-campus-automation/"
   ],
   "engines": {
     "node": ">=18"
   },
   "keywords": [
+    "campus",
+    "claude",
+    "launchd",
     "mcp",
     "model-context-protocol",
     "njust",
+    "skill",
     "timetable",
-    "campus",
-    "claude",
     "workbuddy"
   ],
   "license": "MIT",

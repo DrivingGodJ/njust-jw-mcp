@@ -1,0 +1,31 @@
+{
+  "name": "njust-jw-mcp",
+  "version": "2.0.0",
+  "description": "南京理工大学教务（bkjw）与智慧团委（zhtw）MCP 服务器：16 个 jw_* 工具，纯 HTTP 登录，stdio 传输。",
+  "type": "module",
+  "bin": {
+    "njust-jw-mcp": "./index.mjs"
+  },
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "njust",
+    "timetable",
+    "campus",
+    "claude",
+    "workbuddy"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DrivingGodJ/njust-jw-mcp.git"
+  }
+}

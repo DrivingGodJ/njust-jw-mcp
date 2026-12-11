@@ -3,6 +3,7 @@ node_modules/
 *.log
 __pycache__/
 *.pyc
+
 # 任何本地凭据都不要进仓库
 credential.json
 jw-cookie.json
@@ -10,8 +11,19 @@ jw-cookie.json
 *.jar.txt
 .env
 
+# 临时文件与输出目录
+ics_out/
+schedule_raw.json
+*.tmp
+*.bak
+*.swp
+.tmp/
+
 # data/ 里是本机课表数据（课程名、教师、教室）与个人排除规则，不进公开仓库。
-# 首次使用按 README「准备 data/」一节自己生成；脚本对缺失文件有容错。
-data/extra_courses.json
-data/study_hall.json
-data/exclusions.json
+# 首次使用按 README / setup.sh 指南自己生成；脚本对缺失文件有容错。
+data/*.json
+!data/*.example.json
+!data/*.json.example
+skills/njust-campus-automation/data/*.json
+!skills/njust-campus-automation/data/*.example.json
+!skills/njust-campus-automation/data/*.json.example
