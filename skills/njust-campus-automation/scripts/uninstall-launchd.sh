@@ -18,7 +18,7 @@ for arg in "$@"; do
       ;;
     --purge|--grades|--all) ;;
     *)
-      echo "未知参数: $arg（可用 --grades / --all / --purge / --help）" >&2
+      echo "未知参数: ${arg}（可用 --grades / --all / --purge / --help）" >&2
       exit 2
       ;;
   esac

@@ -17,7 +17,7 @@ SPACE="${1:-南理工课程表}"
 OUT="$(njust_abs_path "${2:-$HOME/.config/njust/auth-cache.json}")"
 
 if [ ! -x "$EGO" ]; then
-  echo "找不到 ego-browser：$EGO（可设 EGO_BROWSER_BIN 覆盖）" >&2
+  echo "找不到 ego-browser：${EGO}（可设 EGO_BROWSER_BIN 覆盖）" >&2
   exit 1
 fi
 
@@ -68,7 +68,23 @@ if [ "$AFTER" = "$BEFORE" ]; then
 fi
 
 if [ "$AFTER" = "$BEFORE" ]; then
-  # 回退：学工网关上 token 是**会话级共用**的，课表与考试用同一个 H-Zove-Token。
+  # 回退 2：纯 HTTP 铸 token（无需浏览器）。链路：cas-jar.txt 的 CASTGC
+  # → CAS 领 ST → 网关 /gateway/xg-agg-pc/cas/login 换 token。
+  # 学工 token 是会话级共用的（课表/考试同一个 H-Zove-Token），CASTGC 有效
+  # 时这条路总能铸出新 token，比下面的考试模板派生更可靠（模板会过期）。
+  mint_rc=0
+  python3 "$SCRIPT_DIR/mint-xg-token.py" || mint_rc=$?
+  if [ "$mint_rc" -eq 0 ]; then
+    echo "已写入: $OUT"
+    exit 0
+  fi
+  if [ "$mint_rc" -eq 4 ]; then
+    # 学校侧网关/CAS 异常：不硬重试，交给上层按维护处理
+    echo "学工网关/CAS 异常，HTTP 铸 token 失败" >&2
+    exit 4
+  fi
+  echo "HTTP 铸 token 失败（exit=$mint_rc），尝试考试模板派生…" >&2
+  # 回退 3：学工网关上 token 是**会话级共用**的，课表与考试用同一个 H-Zove-Token。
   # 只要考试模板是新鲜的，就能直接改写成课表模板，不必再点一次页面。
   EXAM_TPL="$HOME/.config/njust/exam-template.json"
   if [ -f "$EXAM_TPL" ]; then

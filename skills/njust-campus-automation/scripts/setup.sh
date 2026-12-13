@@ -79,28 +79,28 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   echo "=== 南理工自动化环境检查（只读）==="
   if [ -f "$CRED_FILE" ]; then
     perm="$(/usr/bin/stat -f '%Lp' "$CRED_FILE" 2>/dev/null || echo '?')"
-    echo "[OK]   credential.json 存在（权限 $perm）"
+    echo "[OK]   credential.json 存在（权限 ${perm}）"
   else
-    echo "[MISS] credential.json 缺失（$CRED_FILE）"
+    echo "[MISS] credential.json 缺失（${CRED_FILE}）"
     ok=0
   fi
   if [ -f "$CFG_FILE" ]; then
-    echo "[OK]   config.json 存在（$CFG_FILE）"
+    echo "[OK]   config.json 存在（${CFG_FILE}）"
   else
     echo "[INFO] config.json 未创建（当前使用环境变量或默认值）"
   fi
   for f in extra_courses.json study_hall.json exclusions.json; do
     if [ -f "$TARGET_DATA_DIR/$f" ]; then
-      echo "[OK]   data/$f 存在（$TARGET_DATA_DIR/$f）"
+      echo "[OK]   data/$f 存在（$TARGET_DATA_DIR/${f}）"
     else
-      echo "[MISS] data/$f 缺失（$TARGET_DATA_DIR/$f）"
+      echo "[MISS] data/$f 缺失（$TARGET_DATA_DIR/${f}）"
       ok=0
     fi
   done
   if [ -d "$CB_APP" ] && [ -x "$CB_SH_PATH" ]; then
     echo "[OK]   CalendarBridge.app 与 cb.sh 就绪"
   else
-    echo "[WARN] CalendarBridge.app 或 cb.sh 未就绪（$CB_APP）"
+    echo "[WARN] CalendarBridge.app 或 cb.sh 未就绪（${CB_APP}）"
   fi
   [ "$ok" -eq 1 ] && exit 0 || exit 1
 fi
@@ -214,9 +214,9 @@ done
 
 # 4) 检查 CalendarBridge.app
 if [ -d "$CB_APP" ] && [ -x "$CB_SH_PATH" ]; then
-  echo "[OK] CalendarBridge.app 就绪（$CB_APP）"
+  echo "[OK] CalendarBridge.app 就绪（${CB_APP}）"
 else
-  echo "[WARN] 未检测到 CalendarBridge.app 或 cb.sh（预期：$CB_APP / $CB_SH_PATH），日历同步暂不可用。"
+  echo "[WARN] 未检测到 CalendarBridge.app 或 cb.sh（预期：$CB_APP / ${CB_SH_PATH}），日历同步暂不可用。"
 fi
 
 # 5) 可选安装 launchd 定时任务

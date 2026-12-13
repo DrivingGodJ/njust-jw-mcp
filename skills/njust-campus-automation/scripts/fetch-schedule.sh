@@ -22,7 +22,7 @@ OUT="$(njust_abs_path "${2:-$PWD/schedule_raw.json}")"
 WEEKS="${3:-1-$NJUST_MAX_WEEK}"
 
 if [ ! -x "$EGO" ]; then
-  echo "找不到 ego-browser：$EGO（可设 EGO_BROWSER_BIN 覆盖）" >&2
+  echo "找不到 ego-browser：${EGO}（可设 EGO_BROWSER_BIN 覆盖）" >&2
   exit 1
 fi
 

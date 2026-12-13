@@ -89,7 +89,7 @@ fi
 # 流式写日志：子进程卡住时也能看到它停在哪一步，而不是等到超时才吐一大坨
 "$SCRIPT" "$@" 2>&1 | while IFS= read -r line; do log "  $line"; done
 rc=${pipestatus[1]:-$?}
-log "=== 结束（退出码 $rc） ==="
+log "=== 结束（退出码 ${rc}） ==="
 
 if [ "$rc" -eq 2 ]; then
   log "[warn] 教务认证失败，成绩未检查（下次再试）"

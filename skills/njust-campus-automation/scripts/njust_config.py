@@ -134,7 +134,14 @@ def get_jw_space():
 
 
 def get_launchd_prefix():
-    default_prefix = "com.%s" % getpass.getuser()
+    # 用真实 uid 反查用户名，而不是 getpass.getuser()：
+    # getpass 优先读环境变量 LOGNAME/USER，在 Agent 沙箱里 USER 可能是 root，
+    # 导致算出 com.root.<label> 与真实安装的 com.<uid名>.<label> 对不上。
+    try:
+        import pwd
+        default_prefix = "com.%s" % pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        default_prefix = "com.%s" % getpass.getuser()
     return get_setting(
         ("NJUST_LAUNCHD_PREFIX",),
         ("launchdPrefix", "launchd_prefix"),

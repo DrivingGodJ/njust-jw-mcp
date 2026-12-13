@@ -72,7 +72,7 @@ else
   if [ "$http_rc" -eq 2 ]; then
     echo "HTTP 认证失效（网关 token 过期）"
   else
-    echo "HTTP 路径失败（退出码 $http_rc）"
+    echo "HTTP 路径失败（退出码 ${http_rc}）"
     tail -3 "$HTTP_OUT" | sed 's/^/  /'
   fi
 
@@ -110,7 +110,7 @@ else
 
   if printf '%s' "$open_res" | grep -q 'needs_user_login'; then
     echo "RESULT=need_login 南理工统一身份认证已过期，需要人工登录一次校园门户。"
-    echo "处理：打开 ego lite，在任务空间「$SPACE」里完成登录后，重跑本脚本即可。"
+    echo "处理：打开 ego lite，在任务空间「${SPACE}」里完成登录后，重跑本脚本即可。"
     exit 2
   fi
   if ! printf '%s' "$open_res" | grep -q '"status":"ok"'; then
@@ -129,7 +129,7 @@ else
     printf '%s\n' "$fetch_res" | tail -5
     exit 3
   fi
-  echo "获取: 浏览器（$SPACE）"
+  echo "获取: 浏览器（${SPACE}）"
 fi
 
 # 4) 与日历比对：相同不动，有差异才替换
@@ -169,7 +169,7 @@ case "$rc" in
     ;;
   *)
     printf '%s\n' "$sync_res"
-    echo "RESULT=error 同步失败（退出码 $rc）"
+    echo "RESULT=error 同步失败（退出码 ${rc}）"
     exit 3
     ;;
 esac

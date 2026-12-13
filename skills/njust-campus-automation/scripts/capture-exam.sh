@@ -18,7 +18,7 @@ SPACE="${1:-南理工课程表-查变}"
 OUT="$(njust_abs_path "${2:-$HOME/.config/njust/exam-template.json}")"
 
 if [ ! -x "$EGO" ]; then
-  echo "找不到 ego-browser：$EGO（可设 EGO_BROWSER_BIN 覆盖）" >&2
+  echo "找不到 ego-browser：${EGO}（可设 EGO_BROWSER_BIN 覆盖）" >&2
   exit 1
 fi
 

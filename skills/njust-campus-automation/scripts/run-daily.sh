@@ -46,7 +46,7 @@ notify() {  # $1=正文 $2=标题
 # ---------- 幂等：本小时已经成功同步过就直接跳过 ----------
 # （按小时节流，不按天：launchd 每小时触发一次，同一小时内只真正干活一次）
 if [ "$FORCE" -eq 0 ] && [ -f "$LAST_OK" ] && [ "$(/bin/cat "$LAST_OK" 2>/dev/null)" = "$HOUR_STAMP" ]; then
-  log "[skip] 本小时（$HOUR_STAMP）已同步成功，跳过本次运行。"
+  log "[skip] 本小时（${HOUR_STAMP}）已同步成功，跳过本次运行。"
   exit 0
 fi
 
@@ -80,7 +80,7 @@ trap '/bin/rmdir "$LOCK_DIR" 2>/dev/null' EXIT
 # ---------- 日志滚动（只清理自己生成的 sync-*.log） ----------
 /usr/bin/find "$LOG_DIR" -maxdepth 1 -name 'sync-*.log' -mtime +60 -delete 2>/dev/null
 
-log "=== 开始（第 1 周周一 = $NJUST_TERM_START，脚本自动算周次） ==="
+log "=== 开始（第 1 周周一 = ${NJUST_TERM_START}，脚本自动算周次） ==="
 
 # ---------- 0) 等网络就绪 ----------
 # 开机 / 登录后 Wi-Fi 常常还没连上，此时直接抓取会误报失败。等最多 60 秒。
@@ -211,7 +211,7 @@ repair_sso() {
   out="$("$SKILL_DIR/scripts/repair-sso.sh" "$SPACE" 2>&1)"
   rc=$?
   printf '%s\n' "$out" | while IFS= read -r line; do log "  $line"; done
-  log "--- 结束（退出码 $rc） ---"
+  log "--- 结束（退出码 ${rc}） ---"
   if [ "$rc" -ne 0 ]; then
     return "$rc"
   fi
@@ -240,7 +240,7 @@ sync_exams() {
     out="$("$SKILL_DIR/scripts/sync-exams.py" 2>&1)"
     rc=$?
     printf '%s\n' "$out" | while IFS= read -r line; do log "  $line"; done
-    log "--- 结束（退出码 $rc） ---"
+    log "--- 结束（退出码 ${rc}） ---"
     if [ "$rc" -eq 0 ]; then
       n="$(printf '%s\n' "$out" | /usr/bin/python3 -c 'import json,sys;print(json.load(sys.stdin).get("created",0))' 2>/dev/null || echo 0)"
       if [ "${n:-0}" -gt 0 ] 2>/dev/null; then
@@ -282,7 +282,7 @@ while :; do
   sync_out="$("$SKILL_DIR/scripts/sync-week.sh" 2>&1)"
   sync_rc=$?
   printf '%s\n' "$sync_out" | while IFS= read -r line; do log "  $line"; done
-  log "--- 结束（退出码 $sync_rc） ---"
+  log "--- 结束（退出码 ${sync_rc}） ---"
 
   result="$(printf '%s\n' "$sync_out" | /usr/bin/sed -n 's/^RESULT=\([a-z_]*\).*/\1/p' | /usr/bin/tail -1)"
   [ -z "$result" ] && result="error"
@@ -344,7 +344,7 @@ case "$result" in
     ;;
   need_login)
     log "[need_login] SSO 过期且自动恢复失败，需要人工登录一次。"
-    log "  处理：打开 ego lite → 任务空间「$SPACE」→ 完成登录 → 重跑 scripts/run-daily.sh --force"
+    log "  处理：打开 ego lite → 任务空间「${SPACE}」→ 完成登录 → 重跑 scripts/run-daily.sh --force"
     notify "校园 SSO 已过期，自动恢复失败，请在 ego lite 里登录一次。"
     exit 2
     ;;

@@ -123,7 +123,7 @@ PYEOF
 
 rc=$?
 if [ $rc -ne 0 ]; then
-  echo "RESULT=error 解析/比对失败（退出码 $rc）"
+  echo "RESULT=error 解析/比对失败（退出码 ${rc}）"
   exit 3
 fi
 echo "RESULT=ok 已更新 $OUT"

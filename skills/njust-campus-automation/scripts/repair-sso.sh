@@ -48,7 +48,7 @@ printf '%s\n' "$cas_out" | /usr/bin/sed 's/^/  /'
 if [ "$cas_rc" -ne 0 ]; then
   case "$cas_rc" in
     2) log "需要人工介入（密码可能已变更 / CAS 改版）"; exit 2 ;;
-    *) log "auto-login 失败（退出码 $cas_rc）"; exit 3 ;;
+    *) log "auto-login 失败（退出码 ${cas_rc}）"; exit 3 ;;
   esac
 fi
 
@@ -64,7 +64,7 @@ open(sys.argv[1], 'w').write(m.group(1))
 PY
 
 # ---------- 3) 注入浏览器并验证 ----------
-log "注入浏览器（任务空间：$SPACE）…"
+log "注入浏览器（任务空间：${SPACE}）…"
 JS="$(mktemp /tmp/njust-repair-XXXXXX.js)"
 trap 'rm -f "$CASTGC_FILE" "$JS"' EXIT
 {

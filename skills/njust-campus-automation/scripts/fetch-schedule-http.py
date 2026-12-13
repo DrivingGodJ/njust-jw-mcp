@@ -114,6 +114,11 @@ def post(url, headers, body, timeout=25):
         # 归为 AuthFail 走自愈，别甩 traceback（否则日志里只剩一串堆栈，看不出是 token 过期）。
         if MAINT_PAT.search(raw):
             hit = MAINT_PAT.search(raw).group(0)
+            # 「出错啦/系统开小差了」是学校统一错误页（常见于后端微服务 404/宕机），
+            # 与计划内维护不同：认证已通过，是后端服务本身不可用。
+            if "出错啦" in raw or "系统开小差了" in raw:
+                raise ServiceDown("后端服务异常（学校统一错误页，含「%s」，%d 字节；"
+                                  "认证已通过，疑似后端微服务宕机）" % (hit, len(raw)))
             raise ServiceDown("返回维护页（命中「%s」，%d 字节）" % (hit, len(raw)))
         raise AuthFail("返回非 JSON（疑似被重定向到登录页）：%s"
                        % raw[:100].replace("\n", " "))
