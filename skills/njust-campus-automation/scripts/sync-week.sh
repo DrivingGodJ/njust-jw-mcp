@@ -43,51 +43,56 @@ TMPDIR_SYNC="$(mktemp -d /tmp/njust-sync-XXXXXX)"
 trap 'rm -rf "$TMPDIR_SYNC"' EXIT
 OUT="$TMPDIR_SYNC/schedule.json"
 
-# 教务回退：学工不可用时改吃教务课表（教务是调课的权威源，且与学工
-# 是两台独立服务器，学工 zovecenter 宕机不影响教务）。
-# 链路：auto-login.py bkjw 纯 HTTP 重建 cookie（无需浏览器）
-#       → fetch-jw-schedule.py 抓教务课表 → convert-jw-schedule.py 展开成
-#         学工逐周格式（下游 sync-schedule-eventkit 直接可用）。
-# 任何一步失败返回 1，调用方按原 maintenance 语义处理。
-jw_fallback() {
+# 教务课表（纯 HTTP，无需浏览器）：调课的权威源，**优先使用**。
+# 链路：fetch-jw-schedule.py 抓教务课表（cookie 失效时先 auto-login.py
+# bkjw 纯 HTTP 重建，CASTGC → MOD_AUTH_CAS，无需浏览器）
+# → convert-jw-schedule.py 把 classWeek 数组展开成学工逐周记录格式
+#   （下游 sync-schedule-eventkit 直接可用）。
+# 任何一步失败返回 1，调用方走学工回退。
+jw_fetch() {
   local out_path="$1" weeks="$2"
   local jw_json="$TMPDIR_SYNC/jw-schedule.json"
-  "$PY" "$SKILL_DIR/scripts/auto-login.py" bkjw > /dev/null 2>&1 || true
-  "$PY" "$SKILL_DIR/scripts/fetch-jw-schedule.py" --out "$jw_json" \
-    > "$TMPDIR_SYNC/jw.log" 2>&1 || {
-    tail -3 "$TMPDIR_SYNC/jw.log" | sed 's/^/  /'
-    return 1
-  }
+  local log="$TMPDIR_SYNC/jw.log"
+  local rc=0
+  "$PY" "$SKILL_DIR/scripts/fetch-jw-schedule.py" --out "$jw_json" > "$log" 2>&1
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    # cookie 失效/其他认证问题：纯 HTTP 重建后再试一次
+    "$PY" "$SKILL_DIR/scripts/auto-login.py" bkjw > /dev/null 2>&1 || true
+    "$PY" "$SKILL_DIR/scripts/fetch-jw-schedule.py" --out "$jw_json" >> "$log" 2>&1 || {
+      tail -3 "$log" | sed 's/^/  /'
+      return 1
+    }
+  fi
   "$PY" "$SKILL_DIR/scripts/convert-jw-schedule.py" \
     --in "$jw_json" --weeks "$weeks" --out "$out_path" || return 1
   return 0
 }
 
-# 2) 先走纯 HTTP（不开浏览器）；失败再回退浏览器路径
-HTTP_OUT="$TMPDIR_SYNC/http.log"
-http_rc=0
-"$PY" "$SKILL_DIR/scripts/fetch-schedule-http.py" --weeks "$WEEKS" --auto-recapture \
-  --out "$OUT" > "$HTTP_OUT" 2>&1 || http_rc=$?
-
-if [ "$http_rc" -eq 0 ] && [ -s "$OUT" ]; then
-  echo "获取: 纯 HTTP（无浏览器）"
-elif [ "$http_rc" -eq 4 ]; then
-  # 学工接口维护/异常（网关回维护页、5xx、或整批 0 条）。浏览器路径也没用：
-  # 登录得进去、数据还是空的。先试教务回退（教务是调课权威源，与学工
-  # 独立部署，学工 zovecenter 宕机不影响）；教务也不行才放弃本轮。
-  tail -3 "$HTTP_OUT" | sed 's/^/  /'
-  if jw_fallback "$OUT" "$WEEKS"; then
-    echo "获取: 教务回退（学工接口不可用，改以教务课表为准）"
-  else
-    echo "RESULT=maintenance 学校接口在维护/异常（学工与教务均不可用），本次跳过（不动日历、不重试）"
-    exit 4
-  fi
+# 2) 教务优先；教务不可用再回退学工（fetch-schedule-http，可自愈重捕）
+if jw_fetch "$OUT" "$WEEKS"; then
+  echo "获取: 教务课表（纯 HTTP，无浏览器）"
 else
-  # 退出码 5 = 网络层故障（TLS 握手被掐断、连接重置、超时）。
-  # 这类错误和认证无关：CASTGC 往往还在有效期内，跑 repair-sso 纯属浪费 45 秒，
-  # 还可能把本就不稳的链路压得更慢（2026-12-01 20:00、12-02 00:00 各一次）。
-  # 直接让上游「等一会儿再试」，什么都别修。
-  if [ "$http_rc" -eq 5 ]; then
+  echo "教务课表不可用，回退学工接口…"
+  HTTP_OUT="$TMPDIR_SYNC/http.log"
+  http_rc=0
+  "$PY" "$SKILL_DIR/scripts/fetch-schedule-http.py" --weeks "$WEEKS" --auto-recapture \
+    --out "$OUT" > "$HTTP_OUT" 2>&1 || http_rc=$?
+
+  if [ "$http_rc" -eq 0 ] && [ -s "$OUT" ]; then
+    echo "获取: 学工回退（教务不可用，改以学工课表为准）"
+  elif [ "$http_rc" -eq 4 ]; then
+    # 学工也维护/异常（网关回维护页、5xx、或整批 0 条）。浏览器路径也没用：
+    # 登录得进去、数据还是空的。放弃本轮，不动日历。
+    tail -3 "$HTTP_OUT" | sed 's/^/  /'
+    echo "RESULT=maintenance 学校接口在维护/异常（教务与学工均不可用），本次跳过（不动日历、不重试）"
+    exit 4
+  else
+    # 退出码 5 = 网络层故障（TLS 握手被掐断、连接重置、超时）。
+    # 这类错误和认证无关：CASTGC 往往还在有效期内，跑 repair-sso 纯属浪费 45 秒，
+    # 还可能把本就不稳的链路压得更慢（2026-12-01 20:00、12-02 00:00 各一次）。
+    # 直接让上游「等一会儿再试」，什么都别修。
+    if [ "$http_rc" -eq 5 ]; then
     tail -3 "$HTTP_OUT" | sed 's/^/  /'
     echo "RESULT=network 网络层故障（非认证问题），本次跳过，稍后自动重试"
     exit 5
@@ -153,6 +158,7 @@ else
     exit 3
   fi
   echo "获取: 浏览器（${SPACE}）"
+fi
 fi
 
 # 4) 与日历比对：相同不动，有差异才替换
