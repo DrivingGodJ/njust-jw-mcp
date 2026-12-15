@@ -474,6 +474,23 @@ def main():
             data = None
             if args.kind == "grades":
                 data = {"kksj": args.semester, "kcxz": "", "kcmc": args.course, "xsfs": "all"}
+            elif args.kind == "exams":
+                # 强智的 xsksap_list 表单是 POST xnxqid=<学期>（queryKsap 提交到
+                # xsksap_list）；不带学期参数时页面查学年学期【null】，永远 0 条。
+                sem = args.semester
+                if not sem:
+                    start = args.start_year or enroll_year(cache)
+                    sems = pick_semesters(start, 1)
+                    sem = sems[0] if sems else None
+                if not sem:
+                    sys.stderr.write("无法推断当前学期，请加 --semester\n")
+                    return 3
+                sys.stderr.write("查询学期：%s\n" % sem)
+                data = {"xnxqid": sem}
+                # 表单 method=post 提交到 xsksap_list
+                return request(cache, args.kind, data,
+                               path_override="/njlgdx/xsks/xsksap_list",
+                               method_override="POST")
             return request(cache, args.kind, data)
 
     try:
