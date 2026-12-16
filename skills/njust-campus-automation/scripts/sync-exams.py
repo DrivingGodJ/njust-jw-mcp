@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""把学工（xg）考试安排同步进本地「学习」日历（iCloud 自动同步到手机）。
+"""把考试安排同步进本地「学习」日历（iCloud 自动同步到手机）。
 
-数据源：scripts/fetch-exam-xg.py 用的同一份模板缓存
-       ~/.config/njust/exam-template.json（含 H-Zove-Token，0600）
+数据源优先级：
+  1. 教务系统（bkjw，fetch-jw-data.py exams）——考试安排的权威源，纯 HTTP
+  2. 学工网关（xg，exam-template.json 缓存）——教务不可用时的回退
 写日历：~/Applications/CalendarBridge.app（已授权的 EventKit 桥），不经 AppleScript
 
 幂等策略：
@@ -185,15 +186,77 @@ def is_same_exam(ev, course):
     return TAG in n
 
 
+def fetch_exams_jw(term=None):
+    """教务系统（bkjw）考试安排——**主源**（调课/考试以教务为准）。
+    返回学工字段结构（examCourseName/examDate/examTime/examRoomName/seatNo/
+    courseNo/examSessionName），教务不可用时返回 None 由调用方回退学工。
+    cookie 失效先 auto-login.py bkjw 纯 HTTP 重建（无需浏览器）再试一次。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    script = os.path.join(here, 'fetch-jw-data.py')
+    login = os.path.join(here, 'auto-login.py')
+
+    def _run():
+        cmd = [sys.executable, script, 'exams']
+        if term:
+            cmd += ['--semester', term]
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        except Exception as e:
+            print('[JW] 教务考试抓取异常：%s' % e, file=sys.stderr)
+            return 1, '', ''
+        return p.returncode, p.stdout, p.stderr
+
+    rc, out, err = _run()
+    if rc != 0:
+        subprocess.run([sys.executable, login, 'bkjw'], capture_output=True,
+                       text=True, timeout=90)
+        rc, out, err = _run()
+    if rc != 0:
+        print('[JW] 教务考试接口不可用（exit %s）：%s'
+              % (rc, (err or '').strip().splitlines()[-1][:120] if err else ''),
+              file=sys.stderr)
+        return None
+    try:
+        j = json.loads(out)
+    except ValueError:
+        print('[JW] 教务考试输出非 JSON，回退学工', file=sys.stderr)
+        return None
+    items = j.get('items') or []
+    mapped = []
+    for it in items:
+        t = (it.get('考试时间') or '').strip()
+        mapped.append({
+            'examCourseName': (it.get('课程名称') or '').strip(),
+            'examDate': t.split(' ')[0] if t else '',
+            'examTime': t,
+            'examRoomName': (it.get('考场') or '').strip(),
+            'seatNo': (it.get('座位号') or '').strip(),
+            'courseNo': (it.get('课程编号') or '').strip(),
+            'examSessionName': (it.get('考试场次') or '').strip(),
+            'source': 'jw',
+        })
+    return mapped
+
+
 def main():
     dry = bool(arg('--dry-run', False))
     calendar = arg('--calendar', cfg.get_calendar())
     alarm = int(arg('--alarm', 60))
     term_filter = arg('--term', None)
 
-    exams = fetch_exams()
+    # 教务优先（考试安排的权威源）；教务不可用才回退学工。
+    # 教务成功但 0 条 = 真的还没发布，不回退（学工旧数据会盖掉口径）。
+    term = term_filter if (term_filter and term_filter is not True) else None
+    exams = fetch_exams_jw(term)
+    if exams is not None:
+        print('[JW] 教务考试 %d 条（主源）' % len(exams), file=sys.stderr)
+    else:
+        print('[JW] 教务考试不可用，回退学工…', file=sys.stderr)
+        exams = fetch_exams()
     if term_filter and term_filter is not True:
-        exams = [e for e in exams if e.get('schoolYearTerm') == term_filter]
+        # 学工记录带 schoolYearTerm 才过滤（教务记录按 --semester 查过，无该字段）
+        if any(e.get('schoolYearTerm') for e in exams):
+            exams = [e for e in exams if e.get('schoolYearTerm') == term_filter]
     if not exams:
         print(json.dumps({'result': 'no_exam', 'count': 0}, ensure_ascii=False))
         return 0
