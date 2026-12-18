@@ -73,6 +73,19 @@ if [ "$AFTER" = "$BEFORE" ]; then
 fi
 
 if [ "$AFTER" = "$BEFORE" ]; then
+  # 纯 HTTP 铸 token 回退（会同步刷新 auth-cache.json 与已存在的 exam-template.json）
+  mint_rc=0
+  "$PY" "$SCRIPT_DIR/mint-xg-token.py" || mint_rc=$?
+  AFTER=$(mtime "$OUT")
+  if [ "$mint_rc" -eq 0 ] && [ "$AFTER" != "$BEFORE" ]; then
+    chmod 600 "$OUT"
+    echo "已写入: $OUT"
+    exit 0
+  fi
+  if [ "$mint_rc" -eq 4 ]; then
+    echo "学工网关/CAS 异常，HTTP 铸 token 失败" >&2
+    exit 4
+  fi
   echo "捕获失败：模板文件未刷新（页面可能不在登录态）" >&2
   exit 1
 fi

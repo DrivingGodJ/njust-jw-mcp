@@ -4,22 +4,25 @@
 
 链路（全程无需浏览器）：
     cas-jar.txt 的 CASTGC（auto-login.py 维护，30 天）
-      → GET ids.njust.edu.cn/authserver/login?service=<xg网关回调>
+      → GET ids.njust.edu.cn/authserver/login?service=https://xg.njust.edu.cn/sso
           302 Location 里取 ST
-      → POST /gateway/xg-agg-pc/cas/login?ticket=ST&clientType=pc
-          必须带 H-Zove-ClientType: pc 头，缺了会报
-          {"code":"10000","message":"客户端类型不能够为空"}
-      → data.token（会话级，课表/考试共用）写入 auth-cache.json
+      → POST /gateway/xg-agg-pc/cas/login?ticket=ST
+          必须带 H-Zove-ClientType: 0、H-Zove-Source: 20100、H-Zove-TenantId: XG
+          （旧的 H-Zove-ClientType: pc 会颁出 576 字符残缺 token，调用业务接口 302 跳错误页）
+      → POST /gateway/xg-agg-pc/user/checkUserAndGetUserLevel
+      → POST /gateway/xg-agg-pc/user/enterHall
+          绑定用户身份作用域（userStateLevel / departNo / userType）
+      → data.token（608 字符，课表/考试共用）写入 auth-cache.json 并同步刷新 exam-template.json
 
 用法:
-    python3 mint-xg-token.py            # 铸 token 并更新 auth-cache.json
+    python3 mint-xg-token.py            # 铸 token 并更新 auth-cache.json（及已存在的 exam-template.json）
     python3 mint-xg-token.py --json     # 机器可读结果（stdout，不含 token 明文）
 
 退出码:
     0 成功；3 认证失败（CASTGC 缺失/失效，需先跑 auto-login.py cas）；
     4 学校服务端异常（网关不可达/返回错误）；1 参数或其他错误。
 
-安全：token 只写入 600 权限的 auth-cache.json，不打印、不进日志。
+安全：token 只写入 600 权限文件，不打印、不进日志。
 """
 
 import http.cookiejar
@@ -33,18 +36,27 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-CFG = os.path.expanduser("~/.config/njust")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import njust_config as cfg  # noqa: E402
+
+CFG = os.path.expanduser(os.environ.get("NJUST_CFG_DIR") or "~/.config/njust")
 JAR = os.path.join(CFG, "cas-jar.txt")
 CACHE = os.path.join(CFG, "auth-cache.json")
 EXAM_TPL = os.path.join(CFG, "exam-template.json")
 
-CAS_LOGIN = "https://ids.njust.edu.cn/authserver/login"
-SERVICE = "https://xg.njust.edu.cn/gateway/xg-agg-pc/cas/login?clientType=pc"
-GW_LOGIN = "https://xg.njust.edu.cn/gateway/xg-agg-pc/cas/login"
+CAS_LOGIN = os.environ.get("NJUST_CAS_LOGIN_URL") or "https://ids.njust.edu.cn/authserver/login"
+SERVICE = os.environ.get("NJUST_XG_SERVICE") or "https://xg.njust.edu.cn/sso"
+GW_BASE = (os.environ.get("NJUST_XG_GW_BASE") or "https://xg.njust.edu.cn/gateway/xg-agg-pc").rstrip("/")
+GW_LOGIN = "%s/cas/login" % GW_BASE
+GW_USER_LEVEL = "%s/user/checkUserAndGetUserLevel" % GW_BASE
+GW_ENTER_HALL = "%s/user/enterHall" % GW_BASE
+APP_KEY_SCHEDULE = "zovecenter-saip-xg-app-course-schedule"
 SCHEDULE_URL = ("https://xg.njust.edu.cn/gateway/"
                 "zovecenter-saip-xg-app-course-schedule/schedule/list-by-student")
 
 ST_PAT = re.compile(r"ticket=(ST-[A-Za-z0-9-]+)")
+UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
 
 
 class AuthFail(Exception):
@@ -106,32 +118,79 @@ def get_st(jar, timeout=20):
     raise ServiceDown("CAS 未按预期 302（CASTGC 可能已失效，登录页直接 200 返回了）")
 
 
-def mint_token(st, timeout=20):
-    """拿 ST 换 token。注意：必须带 H-Zove-ClientType 头，否则网关报 10000。"""
-    body = json.dumps({}).encode()
-    req = urllib.request.Request(
-        "%s?ticket=%s&clientType=pc" % (GW_LOGIN, st),
-        data=body, method="POST",
-        headers={
-            "H-Zove-ClientType": "pc",
-            "Content-Type": "application/json; charset=UTF-8",
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
-        })
+def _gw_post(url, headers, body_obj, timeout=20):
+    body = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with no_redirect_opener().open(req, timeout=timeout) as r:
-            payload = json.loads(r.read().decode("utf-8", "replace"))
+            return json.loads(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
         raise ServiceDown("网关 HTTP %d：%s"
                           % (e.code, e.read()[:160].decode("utf-8", "replace").replace("\n", " ")))
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+    except ValueError as e:
+        raise ServiceDown("网关返回非 JSON：%s" % e)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
         raise ServiceDown("网络层故障：%s" % (getattr(e, "reason", None) or e))
+
+
+def mint_token(st, timeout=20):
+    """拿 ST 换 token，并完成 checkUserAndGetUserLevel + enterHall 绑定作用域。"""
+    base_headers = {
+        "H-Zove-ClientType": "0",
+        "H-Zove-Source": "20100",
+        "H-Zove-TenantId": "XG",
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json; charset=UTF-8",
+        "User-Agent": UA,
+    }
+    payload = _gw_post("%s?ticket=%s" % (GW_LOGIN, st), base_headers, {}, timeout=timeout)
     if str(payload.get("code")) != "0":
         raise ServiceDown("网关拒绝铸 token：code=%s message=%s"
                           % (payload.get("code"), payload.get("message")))
     token = (payload.get("data") or {}).get("token")
     if not token:
         raise ServiceDown("网关返回成功但没有 data.token")
-    return token
+
+    authed_headers = dict(base_headers)
+    authed_headers["H-Zove-Token"] = token
+
+    level_resp = _gw_post(GW_USER_LEVEL, authed_headers, {}, timeout=timeout)
+    if str(level_resp.get("code")) != "0":
+        raise ServiceDown("获取用户身份级别失败：code=%s message=%s"
+                          % (level_resp.get("code"), level_resp.get("message")))
+    levels = (level_resp.get("data") or {}).get("loginLevels") or []
+    level_no = "XS"
+    unit_no = ""
+    unit_type = ""
+    if levels:
+        chosen = next((lv for lv in levels if lv.get("levelNo") == "XS"), levels[0])
+        level_no = chosen.get("levelNo") or "XS"
+        units = chosen.get("units") or []
+        if units:
+            unit_no = units[0].get("unitNo") or ""
+            unit_type = units[0].get("unitType") or ""
+
+    enter_resp = _gw_post(
+        GW_ENTER_HALL,
+        authed_headers,
+        {"userStateLevel": level_no, "departNo": unit_no, "userType": unit_type},
+        timeout=timeout,
+    )
+    if str(enter_resp.get("code")) != "0":
+        raise ServiceDown("enterHall 失败：code=%s message=%s"
+                          % (enter_resp.get("code"), enter_resp.get("message")))
+    return token, level_no
+
+
+def _apply_xg_headers(headers, token, level_no):
+    h = dict(headers or {})
+    h.pop("H-Zove-ClientType", None)
+    h["H-Zove-Token"] = token
+    h["H-Zove-UserLevel"] = level_no or "XS"
+    h["H-Zove-AppKey"] = APP_KEY_SCHEDULE
+    h["H-Zove-Source"] = "20000"
+    h["H-Zove-TenantId"] = "XG"
+    return h
 
 
 def base_cache():
@@ -170,7 +229,7 @@ def main():
     try:
         jar = load_jar()
         st = get_st(jar)
-        token = mint_token(st)
+        token, level_no = mint_token(st)
     except AuthFail as e:
         if want_json:
             print(json.dumps({"ok": False, "kind": "auth", "error": str(e)}, ensure_ascii=False))
@@ -199,21 +258,29 @@ def main():
     cache["capturedAt"] = now
     cache.setdefault("space", "xg")
     cache.setdefault("url", SCHEDULE_URL)
-    headers = cache.get("headers") or {}
-    headers["H-Zove-Token"] = token
-    headers.setdefault("H-Zove-ClientType", "pc")
-    cache["headers"] = headers
+    cache["headers"] = _apply_xg_headers(cache.get("headers"), token, level_no)
     cache["source"] = "minted-via-gateway(%s)" % base_src
 
-    tmp = CACHE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cache, f, ensure_ascii=False, indent=2)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, CACHE)
+    cfg.atomic_write_json(CACHE, cache, mode=0o600, indent=2)
+
+    exam_updated = False
+    if os.path.exists(EXAM_TPL):
+        try:
+            with open(EXAM_TPL, encoding="utf-8") as f:
+                exam_tpl = json.load(f)
+            if isinstance(exam_tpl, dict):
+                exam_tpl["capturedAt"] = now
+                exam_tpl["headers"] = _apply_xg_headers(exam_tpl.get("headers"), token, level_no)
+                exam_tpl["source"] = "minted-via-gateway(exam-template)"
+                cfg.atomic_write_json(EXAM_TPL, exam_tpl, mode=0o600, indent=2)
+                exam_updated = True
+        except Exception as e:
+            log("同步更新 exam-template.json 失败：%s" % e)
 
     if want_json:
         print(json.dumps({"ok": True, "tokenLen": len(token),
-                          "base": base_src, "capturedAt": now}, ensure_ascii=False))
+                          "base": base_src, "capturedAt": now,
+                          "examTemplateUpdated": exam_updated}, ensure_ascii=False))
     else:
         log("已铸新 token（%d 字符，基底 %s）→ %s" % (len(token), base_src, CACHE))
     return 0

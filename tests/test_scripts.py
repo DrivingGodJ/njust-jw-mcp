@@ -240,6 +240,121 @@ class TestMaintenanceAndHttpClassification(unittest.TestCase):
             )
             self.assertEqual(r_net.returncode, 5)
 
+    def test_mint_xg_token_three_step_handshake(self):
+        script = os.path.join(SCRIPTS_DIR, "mint-xg-token.py")
+        recorded = []
+
+        class _MintHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/authserver/login"):
+                    self.send_response(302)
+                    self.send_header("Location", "https://xg.njust.edu.cn/sso?ticket=ST-mock-12345")
+                    self.end_headers()
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length).decode("utf-8") if length else "{}"
+                recorded.append((self.path, {k.lower(): v for k, v in self.headers.items()}, json.loads(body)))
+                if self.path.startswith("/gw/cas/login"):
+                    resp = {"code": "0", "data": {"token": "tok-608-mock"}}
+                elif self.path == "/gw/user/checkUserAndGetUserLevel":
+                    resp = {
+                        "code": "0",
+                        "data": {
+                            "loginLevels": [{
+                                "levelNo": "XS",
+                                "units": [{"unitNo": "U01", "unitType": "STU"}],
+                            }]
+                        },
+                    }
+                elif self.path == "/gw/user/enterHall":
+                    resp = {"code": "0", "message": "操作成功"}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(resp).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MintHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        base = "http://127.0.0.1:%d" % srv.server_address[1]
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                jar = os.path.join(tmp, "cas-jar.txt")
+                with open(jar, "w", encoding="utf-8") as f:
+                    f.write("# Netscape HTTP Cookie File\n")
+                    f.write(".ids.njust.edu.cn\tTRUE\t/\tTRUE\t2147483647\tCASTGC\tCASTGC-mock\n")
+                # Also test exact host match on 127.0.0.1
+                with open(jar, "a", encoding="utf-8") as f:
+                    f.write("127.0.0.1\tFALSE\t/\tFALSE\t2147483647\tCASTGC\tCASTGC-mock\n")
+                auth_cache = os.path.join(tmp, "auth-cache.json")
+                exam_tpl = os.path.join(tmp, "exam-template.json")
+                for p in (auth_cache, exam_tpl):
+                    with open(p, "w", encoding="utf-8") as f:
+                        json.dump({
+                            "url": "https://example.invalid/api",
+                            "headers": {"H-Zove-Token": "old", "H-Zove-ClientType": "pc", "H-Zove-AppKey": "old-key"},
+                            "postData": '{"studentNo":"000"}',
+                            "cookies": [],
+                        }, f)
+
+                env = os.environ.copy()
+                env["NJUST_CFG_DIR"] = tmp
+                env["NJUST_CAS_LOGIN_URL"] = base + "/authserver/login"
+                env["NJUST_XG_SERVICE"] = "https://xg.njust.edu.cn/sso"
+                env["NJUST_XG_GW_BASE"] = base + "/gw"
+
+                r = subprocess.run(
+                    [sys.executable, script, "--json"],
+                    capture_output=True, text=True, env=env, timeout=10,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                out = json.loads(r.stdout)
+                self.assertTrue(out["ok"])
+                self.assertTrue(out["examTemplateUpdated"])
+
+                self.assertEqual(len(recorded), 3)
+                p1, h1, _ = recorded[0]
+                self.assertEqual(p1, "/gw/cas/login?ticket=ST-mock-12345")
+                self.assertEqual(h1.get("h-zove-clienttype"), "0")
+                self.assertEqual(h1.get("h-zove-source"), "20100")
+                self.assertEqual(h1.get("h-zove-tenantid"), "XG")
+
+                p2, h2, _ = recorded[1]
+                self.assertEqual(p2, "/gw/user/checkUserAndGetUserLevel")
+                self.assertEqual(h2.get("h-zove-token"), "tok-608-mock")
+
+                p3, h3, b3 = recorded[2]
+                self.assertEqual(p3, "/gw/user/enterHall")
+                self.assertEqual(h3.get("h-zove-token"), "tok-608-mock")
+                self.assertEqual(b3, {"userStateLevel": "XS", "departNo": "U01", "userType": "STU"})
+
+                for p in (auth_cache, exam_tpl):
+                    self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600)
+                    with open(p, encoding="utf-8") as f:
+                        data = json.load(f)
+                    self.assertEqual(data["headers"]["H-Zove-Token"], "tok-608-mock")
+                    self.assertEqual(data["headers"]["H-Zove-AppKey"], "zovecenter-saip-xg-app-course-schedule")
+                    self.assertEqual(data["headers"]["H-Zove-Source"], "20000")
+                    self.assertEqual(data["headers"]["H-Zove-TenantId"], "XG")
+                    self.assertEqual(data["headers"]["H-Zove-UserLevel"], "XS")
+                    self.assertNotIn("H-Zove-ClientType", data["headers"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 class TestSyntaxAndStaticChecks(unittest.TestCase):
     def test_zsh_syntax_all_sh(self):
