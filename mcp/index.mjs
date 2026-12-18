@@ -643,6 +643,7 @@ const STATUS_FILES = [
   { name: 'cas-jar.txt', role: 'session', secret: true, advice: '缺失或过期：jw_refresh_login 重建 CAS 会话（有效期约 30 天）' },
   { name: 'jw-cookie.json', role: 'session', secret: true, advice: '缺失：jw_refresh_login 重建教务会话' },
   { name: 'auth-cache.json', role: 'cache', secret: true, advice: null },
+  { name: 'grades-snapshot.json', role: 'cache', secret: true, advice: null },
   { name: 'zhtw-menu.json', role: 'cache', secret: true, advice: '缺失：jw_zhtw_capture 抓一次智慧团委模块令牌' },
   { name: 'exam-template.json', role: 'cache', secret: false, advice: null },
   { name: 'plan-cache.json', role: 'cache', secret: false, advice: null },
@@ -697,6 +698,16 @@ function latestResult(prefix) {
       for (let i = lines.length - 1; i >= 0; i--) {
         const m = /RESULT=([A-Za-z_]+)/.exec(lines[i]);
         if (m) { info.result = m[1]; info.resultLine = lines[i].trim().slice(0, 200); break; }
+      }
+      if (!info.result) {
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const m = /=== 结束（退出码 (\d+)） ===/.exec(lines[i]);
+          if (m) {
+            info.result = m[1] === '0' ? 'ok' : 'error';
+            info.resultLine = lines[i].trim().slice(0, 200);
+            break;
+          }
+        }
       }
       info.browserFallback = lines.some((l) => l.includes('获取: 浏览器'));
     } finally {

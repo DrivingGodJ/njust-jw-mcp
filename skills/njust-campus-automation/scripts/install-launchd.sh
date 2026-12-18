@@ -22,7 +22,17 @@
 
 set -u
 
+_EXPLICIT_NJUST_PYTHON="${NJUST_PYTHON:-}"
 source "$(cd "$(dirname "$0")" && pwd)/_common.sh"
+
+PLIST_PY="$PY"
+if [ -z "$_EXPLICIT_NJUST_PYTHON" ]; then
+  PLIST_PY="/usr/bin/python3"
+else
+  case "$PY" in
+    */.workbuddy/binaries/*) PLIST_PY="/usr/bin/python3" ;;
+  esac
+fi
 
 NJUST_LAUNCHD_PREFIX="${NJUST_LAUNCHD_PREFIX:-com.$(id -un)}"
 LABEL="${NJUST_LAUNCHD_PREFIX}.njust-schedule-sync"
@@ -115,13 +125,13 @@ PLIST_CONTENT="$(/bin/cat <<PLISTEOF
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>HOME</key>
         <string>$HOME</string>
         <key>LANG</key>
         <string>zh_CN.UTF-8</string>
         <key>NJUST_PYTHON</key>
-        <string>$PY</string>
+        <string>$PLIST_PY</string>
     </dict>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>

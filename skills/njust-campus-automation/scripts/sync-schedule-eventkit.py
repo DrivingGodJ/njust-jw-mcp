@@ -80,17 +80,53 @@ def parse_iso(s):
 
 
 # ---------------- 期望集合 ----------------
+def _parse_period_range(cp):
+    """Parse '06-07' or '08' -> (start_int, end_int), or None if unparseable."""
+    if not cp or not isinstance(cp, str):
+        return None
+    parts = cp.strip().split('-')
+    try:
+        if len(parts) == 2:
+            a, b = int(parts[0]), int(parts[1])
+            return (min(a, b), max(a, b))
+        if len(parts) == 1 and parts[0].isdigit():
+            a = int(parts[0])
+            return (a, a)
+    except ValueError:
+        return None
+    return None
+
+
+def periods_overlap(p1, p2):
+    """Return True if two classPeriod specs overlap (or either cannot be parsed)."""
+    r1 = _parse_period_range(p1)
+    r2 = _parse_period_range(p2)
+    if r1 is None or r2 is None:
+        return True
+    return not (r1[1] < r2[0] or r2[1] < r1[0])
+
+
 def load_entries(json_path, extras, excludes):
-    entries = json.load(open(json_path, encoding='utf-8'))
+    with open(json_path, encoding='utf-8') as f:
+        entries = json.load(f)
     extra_rows = []
     for path in extras or []:
         if path and os.path.exists(path):
-            extra_rows.extend(json.load(open(path, encoding='utf-8')))
+            with open(path, encoding='utf-8') as f:
+                extra_rows.extend(json.load(f))
     if extra_rows:
         def slot(e):
             return (e.get('courseName', ''), str(e.get('weekday', '')), str(e.get('week', '')))
-        extra_slots = {slot(e) for e in extra_rows}
-        kept = [e for e in entries if slot(e) not in extra_slots]
+        extra_by_slot = {}
+        for e in extra_rows:
+            extra_by_slot.setdefault(slot(e), []).append(e.get('classPeriod', ''))
+        kept = [
+            e for e in entries
+            if not any(
+                periods_overlap(e.get('classPeriod', ''), ep)
+                for ep in extra_by_slot.get(slot(e), ())
+            )
+        ]
         if len(kept) != len(entries):
             print('[extra] 同课时冲突 %d 条：以 --extra（教务口径）为准' % (len(entries) - len(kept)))
         entries = kept

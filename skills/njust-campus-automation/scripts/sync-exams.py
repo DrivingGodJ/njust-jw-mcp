@@ -17,6 +17,7 @@
   sync-exams.py                           # 实际执行
   sync-exams.py --calendar 学习 --alarm 60
   sync-exams.py --term 2026-2027-1 --dry-run
+  sync-exams.py --include-past --allow-empty-delete
 退出码：0 正常 / 2 认证失效 / 3 其他错误 / 4 学校维护（数据不可信，不做任何改动）
 """
 import json
@@ -33,11 +34,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import njust_config as cfg  # noqa: E402
 
 TPL = os.path.expanduser('~/.config/njust/exam-template.json')
+EXAM_MAP = os.path.expanduser(
+    os.environ.get('NJUST_EXAM_MAP') or '~/.config/njust/exam-event-map.json'
+)
 CB = cfg.get_cb_sh()
 SKIP_HEADERS = {'referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
                 'origin', 'content-length', 'accept-encoding', 'connection'}
 
-TAG = '南理学工+'
+TAG_JW = '南理工教务'
+TAG_XG = '南理学工+'
+KNOWN_TAGS = (TAG_JW, TAG_XG)
 
 MAINT_PAT = cfg.MAINT_PAT
 
@@ -183,7 +189,22 @@ def is_same_exam(ev, course):
     if '考试' in t or '考' in t:
         return True
     n = (ev.get('notes') or '')
-    return TAG in n
+    return any(tag in n for tag in KNOWN_TAGS)
+
+
+def load_exam_map():
+    if not os.path.exists(EXAM_MAP):
+        return {}
+    try:
+        with open(EXAM_MAP, encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_exam_map(m):
+    cfg.atomic_write_json(EXAM_MAP, m, mode=0o600, indent=1)
 
 
 def fetch_exams_jw(term=None):
@@ -240,6 +261,8 @@ def fetch_exams_jw(term=None):
 
 def main():
     dry = bool(arg('--dry-run', False))
+    include_past = bool(arg('--include-past', False))
+    allow_empty_delete = bool(arg('--allow-empty-delete', False))
     calendar = arg('--calendar', cfg.get_calendar())
     alarm = int(arg('--alarm', 60))
     term_filter = arg('--term', None)
@@ -257,10 +280,8 @@ def main():
         # 学工记录带 schoolYearTerm 才过滤（教务记录按 --semester 查过，无该字段）
         if any(e.get('schoolYearTerm') for e in exams):
             exams = [e for e in exams if e.get('schoolYearTerm') == term_filter]
-    if not exams:
-        print(json.dumps({'result': 'no_exam', 'count': 0}, ensure_ascii=False))
-        return 0
 
+    exam_map = load_exam_map()
     plan = []
     for e in exams:
         st, en = parse_window(e)
@@ -268,22 +289,36 @@ def main():
             print('[WARN] 跳过无法解析时间的考试：%s %s' % (e.get('examCourseName'), e.get('examDate')), file=sys.stderr)
             continue
         course = (e.get('examCourseName') or '未命名课程').strip()
+        src = 'jw' if e.get('source') == 'jw' else 'xg'
+        tag = TAG_JW if src == 'jw' else TAG_XG
         plan.append({
             'course': course,
             'start': st,
             'end': en,
+            'source': src,
             'location': (e.get('examRoomName') or '').strip(),
             'notes': '\n'.join(x for x in [
                 '座位号 %s' % e['seatNo'] if e.get('seatNo') else None,
                 '课程编号 %s' % e['courseNo'] if e.get('courseNo') else None,
                 '教学班 %s' % e['examSessionName'] if e.get('examSessionName') else None,
-                '来源：%s' % TAG,
+                '来源：%s' % tag,
             ] if x),
             'raw': e,
         })
 
-    lo = min(p['start'] for p in plan) - timedelta(days=2)
-    hi = max(p['end'] for p in plan) + timedelta(days=3)
+    if not plan and not exam_map:
+        print(json.dumps({'result': 'no_exam', 'count': 0, 'deleted': 0}, ensure_ascii=False))
+        return 0
+
+    today = datetime.now().date()
+    today_dt = datetime.combine(today, datetime.min.time())
+    if plan:
+        lo = min(today_dt, min(p['start'] for p in plan)) - timedelta(days=2)
+        hi = max(max(p['end'] for p in plan), today_dt + timedelta(days=120)) + timedelta(days=3)
+    else:
+        lo = today_dt - timedelta(days=2)
+        hi = today_dt + timedelta(days=120)
+
     # 读窗口内已有事件（不传 calendar 会读所有，这里限定目标日历）
     try:
         existing = bridge('events', {
@@ -302,38 +337,107 @@ def main():
             existing_norm.append((st.replace(second=0, microsecond=0), ev))
 
     actions = []
+    matched_ids = set()
     for p in plan:
         key = p['start'].replace(second=0, microsecond=0)
         hit = None
         for st, ev in existing_norm:
+            eid = ev.get('id')
+            if eid and eid in matched_ids:
+                continue
             if abs((st - key).total_seconds()) <= 120 and is_same_exam(ev, p['course']):
                 hit = ev
                 break
         if hit:
+            eid = hit.get('id')
+            if eid:
+                matched_ids.add(eid)
+                if not dry:
+                    exam_map[eid] = {
+                        'course': p['course'],
+                        'title': hit.get('title') or (p['course'] + ' 考试'),
+                        'start': p['start'].strftime('%Y-%m-%d %H:%M'),
+                        'source': p['source'],
+                    }
             need = ((hit.get('location') or '') != p['location']
                     or (hit.get('notes') or '') != p['notes'])
             actions.append({'action': 'update' if need else 'skip', 'course': p['course'],
-                            'id': hit.get('id'), 'title': hit.get('title'),
+                            'id': eid, 'title': hit.get('title'),
                             'start': p['start'].strftime('%Y-%m-%d %H:%M')})
             if need and not dry:
-                bridge('update', {'id': hit['id'], 'location': p['location'],
+                bridge('update', {'id': eid, 'location': p['location'],
                                   'notes': p['notes'], 'alarmMinutesBefore': alarm})
         else:
-            actions.append({'action': 'create', 'course': p['course'],
-                            'title': p['course'] + ' 考试',
-                            'start': p['start'].strftime('%Y-%m-%d %H:%M'),
-                            'end': p['end'].strftime('%Y-%m-%d %H:%M'),
-                            'location': p['location']})
+            title = p['course'] + ' 考试'
+            act = {'action': 'create', 'course': p['course'],
+                   'title': title,
+                   'start': p['start'].strftime('%Y-%m-%d %H:%M'),
+                   'end': p['end'].strftime('%Y-%m-%d %H:%M'),
+                   'location': p['location']}
             if not dry:
-                bridge('create', {
+                r = bridge('create', {
                     'calendar': calendar,
-                    'title': p['course'] + ' 考试',
+                    'title': title,
                     'start': p['start'].strftime('%Y-%m-%d %H:%M'),
                     'end': p['end'].strftime('%Y-%m-%d %H:%M'),
                     'location': p['location'],
                     'notes': p['notes'],
                     'alarmMinutesBefore': alarm,
                 })
+                new_id = (r.get('event') or {}).get('id') or r.get('id')
+                if new_id:
+                    act['id'] = new_id
+                    matched_ids.add(new_id)
+                    exam_map[new_id] = {
+                        'course': p['course'],
+                        'title': title,
+                        'start': p['start'].strftime('%Y-%m-%d %H:%M'),
+                        'source': p['source'],
+                    }
+            actions.append(act)
+
+    # Reconcile: 删除窗口内由本脚本管理、已不在本轮考试计划里的事件（改期/取消）
+    candidates = []
+    for st, ev in existing_norm:
+        eid = ev.get('id')
+        if not eid or eid in matched_ids:
+            continue
+        if not (lo <= st <= hi):
+            continue
+        notes = ev.get('notes') or ''
+        is_managed = (eid in exam_map) or any(('来源：%s' % t) in notes for t in KNOWN_TAGS)
+        if not is_managed:
+            continue
+        if (not include_past) and st.date() < today:
+            continue
+        candidates.append((st, ev))
+
+    if len(plan) == 0 and len(candidates) >= 3 and not allow_empty_delete:
+        print('[WARN] 考试列表为空但待删除 %d 条已管理事件（>= 3），疑为数据源异常，跳过批量删除'
+              % len(candidates), file=sys.stderr)
+        candidates = []
+
+    for st, ev in candidates:
+        eid = ev['id']
+        meta = exam_map.get(eid) if isinstance(exam_map.get(eid), dict) else {}
+        actions.append({
+            'action': 'delete',
+            'course': meta.get('course') or (ev.get('title') or ''),
+            'id': eid,
+            'title': ev.get('title') or '',
+            'start': st.strftime('%Y-%m-%d %H:%M'),
+        })
+        if not dry:
+            bridge('delete', {'id': eid})
+            exam_map.pop(eid, None)
+
+    if not dry:
+        save_exam_map(exam_map)
+
+    deleted_count = sum(1 for a in actions if a['action'] == 'delete')
+    if len(plan) == 0 and deleted_count == 0:
+        print(json.dumps({'result': 'no_exam', 'count': 0, 'deleted': 0}, ensure_ascii=False))
+        return 0
 
     summary = {
         'result': 'dry-run' if dry else 'done',
@@ -342,6 +446,7 @@ def main():
         'created': sum(1 for a in actions if a['action'] == 'create'),
         'updated': sum(1 for a in actions if a['action'] == 'update'),
         'skipped': sum(1 for a in actions if a['action'] == 'skip'),
+        'deleted': deleted_count,
         'calendar': calendar,
         'actions': actions,
     }

@@ -95,7 +95,7 @@ chmod 600 ~/.config/njust/credential.json
 
 ### 2. Install the MCP server
 
-Register it in your client (`~/.workbuddy/mcp.json` for WorkBuddy, `claude_desktop_config.json` for Claude Desktop, `~/.gemini/antigravity/mcp_config.json` for Antigravity — same `mcpServers` shape):
+Register it in your client (`~/.workbuddy/mcp.json` for WorkBuddy, `claude_desktop_config.json` for Claude Desktop, `~/.gemini/config/mcp_config.json` for Antigravity — same `mcpServers` shape):
 
 ```json
 {
@@ -203,9 +203,9 @@ Writing Notes needs the AppleEvent permission, which only launchd-spawned proces
 
 | File | Content | How |
 | --- | --- | --- |
-| `data/extra_courses.json` | Courses only in the academic system, missing from the student-affairs API (PE, general English, …) | `scripts/refresh-extra-courses.sh` |
-| `data/study_hall.json` | Custom slots such as evening study hall, empty by default | `scripts/build-study-hall.py` |
-| `data/exclusions.json` | Courses to exclude by hand (e.g. cancelled for a given week) | Hand-written; see `*.json.example` and the [handbook](skills/njust-campus-automation/references/HANDBOOK.md) |
+| `data/extra_courses.json` | Fallback only: supplements academic-system courses missing from the student-affairs API when falling back to `xg`/browser (not loaded on the `bkjw` primary path) | `scripts/refresh-extra-courses.sh` |
+| `data/study_hall.json` | Custom slots such as evening study hall, empty by default (always applied) | `scripts/build-study-hall.py` |
+| `data/exclusions.json` | Courses to exclude by hand (e.g. cancelled for a given week; always applied) | Hand-written; see `*.json.example` and the [handbook](skills/njust-campus-automation/references/HANDBOOK.md) |
 
 A missing file breaks nothing — `sync-week.sh` guards each one with `[ -f ]`.
 
@@ -220,7 +220,7 @@ The two API families use different pagination parameter names, and passing them 
 ## Boundaries
 
 - **Unofficial.** It uses pages and endpoints the academic system exposes to students. A school-side upgrade may break it; fixes follow whatever changed.
-- **School-side outages are not bugs.** The student-affairs gateway (`xg.njust.edu.cn/gateway/...`) occasionally returns 503 or a maintenance page while CAS and the academic system stay healthy (grade watch is unaffected). The tools classify this as `maintenance` instead of retrying; see the troubleshooting tree in the Skill.
+- **School-side outages are not bugs.** Timetable and exam sync prioritize the academic system (`bkjw`) with `xg` as fallback, so an `xg`-only 503/404 does not affect `bkjw` primary sync or grade watch. Tools classify `maintenance` only when both `bkjw` and `xg` are unavailable (or on `xg`-only paths) instead of retrying endlessly; see the troubleshooting tree in the Skill.
 - **Runs locally.** No data leaves your machine. The server only fetches and structures it.
 - **Credentials are plaintext.** `credential.json` is mode 600 but unencrypted. If that bothers you, put it in the Keychain or an encrypted volume behind a wrapper script.
 - **Your account only.** Sessions are per-student; sharing means sharing the same session.

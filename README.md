@@ -95,7 +95,7 @@ chmod 600 ~/.config/njust/credential.json
 
 ### 2. 安装 MCP Server
 
-在客户端里注册（以 `~/.workbuddy/mcp.json` 为例，Claude Desktop 用 `claude_desktop_config.json`，Antigravity 用 `~/.gemini/antigravity/mcp_config.json`，字段同为 `mcpServers`）：
+在客户端里注册（以 `~/.workbuddy/mcp.json` 为例，Claude Desktop 用 `claude_desktop_config.json`，Antigravity 用 `~/.gemini/config/mcp_config.json`，字段同为 `mcpServers`）：
 
 ```json
 {
@@ -203,9 +203,9 @@ launchctl kickstart -k gui/$(id -u)/com.$(id -un).njust-grades-sync
 
 | 文件 | 内容 | 怎么来 |
 | --- | --- | --- |
-| `data/extra_courses.json` | 教务独有、学工接口查不到的课（体育、通用英语、国防通识等） | `scripts/refresh-extra-courses.sh` |
-| `data/study_hall.json` | 晚自习这类自定义时段，默认空 | `scripts/build-study-hall.py` |
-| `data/exclusions.json` | 手工排除的课程（如某周已取消的课） | 手写，格式见 `*.json.example` 与 [参考手册](skills/njust-campus-automation/references/HANDBOOK.md) |
+| `data/extra_courses.json` | 仅在回退学工/浏览器路径时补齐教务独有课（体育、通用英语、国防通识等）；主源走教务 `bkjw` 时不加载 | `scripts/refresh-extra-courses.sh` |
+| `data/study_hall.json` | 晚自习这类自定义时段，默认空（主源与回退均始终生效） | `scripts/build-study-hall.py` |
+| `data/exclusions.json` | 手工排除的课程（如某周已取消的课，主源与回退均始终生效） | 手写，格式见 `*.json.example` 与 [参考手册](skills/njust-campus-automation/references/HANDBOOK.md) |
 
 缺文件不影响其它功能——`sync-week.sh` 对每个文件都有 `[ -f ]` 判断，缺了就跳过。
 
@@ -220,7 +220,7 @@ launchctl kickstart -k gui/$(id -u)/com.$(id -un).njust-grades-sync
 ## 一些边界
 
 - **非官方项目**。用的是教务系统面向学生的公开页面与接口，学校升级可能让它失效，届时需要跟着改。
-- **学校侧故障不是 bug**。学工网关（`xg.njust.edu.cn/gateway/...`）偶尔会 503 或返回维护页；此时 CAS 和教务仍然正常，成绩巡检不受影响。工具会标成 `maintenance` 而不是反复重试，详见 Skill 里的排障决策树。
+- **学校侧故障不是 bug**。课表与考试同步现已优先走教务系统（`bkjw`），学工网关（`xg.njust.edu.cn/gateway/...`）偶尔 503/404 时不会影响教务主源与成绩巡检；只有教务与学工双双不可用（或仅走学工的链路受影响）时，工具才会标成 `maintenance` 而不是反复重试，详见 Skill 里的排障决策树。
 - **只在你本机运行**。数据不经过任何服务器，也不会被上传；MCP 服务器只做「取回并结构化」。
 - **凭据是明文的**。`credential.json` 权限 600，但内容没加密。介意的话把它放进钥匙串或磁盘加密卷，再加个开机解锁的包装脚本。
 - **只用自己的账号**。别借给别人跑，学校侧看到的是同一个会话。

@@ -417,6 +417,45 @@ test('jw_status：只读自检，不泄漏密钥内容，识别权限与最近 R
   } finally { await c.close(); }
 });
 
+test('jw_status：grades-snapshot.json 权限检查与 grades-*.log 结束退出码兜底解析', async () => {
+  const customHome = fs.mkdtempSync(path.join(sandbox, 'home-r7-'));
+  const cfg = path.join(customHome, '.config', 'njust');
+  write(path.join(cfg, 'credential.json'), '{"studentNo":"000","password":"x"}', 0o600);
+  write(path.join(cfg, 'jw-cookie.json'), '{"cookies":[]}', 0o600);
+  write(path.join(cfg, 'grades-snapshot.json'), '{"2026-2027-1|高数":"95"}', 0o644);
+  const logs = path.join(customHome, 'Library', 'Logs', 'njust-schedule-sync');
+  write(path.join(logs, 'grades-2026-12-11.log'), '[t] 无新成绩\n=== 结束（退出码 0） ===\n', 0o644);
+
+  const c1 = new Client({ HOME: customHome });
+  try {
+    const s1 = JSON.parse(textOf(await c1.call('jw_status', {})));
+    const snap1 = s1.files.find((f) => f.name === 'grades-snapshot.json');
+    assert.equal(snap1.exists, true);
+    assert.equal(snap1.mode, '0644');
+    assert.equal(snap1.permsOk, false);
+    assert.ok(s1.issues.includes('permissions:grades-snapshot.json'));
+    assert.equal(s1.ok, false);
+    assert.equal(s1.logs.grades.file, 'grades-2026-12-11.log');
+    assert.equal(s1.logs.grades.result, 'ok');
+    assert.match(s1.logs.grades.resultLine, /退出码 0/);
+  } finally { await c1.close(); }
+
+  fs.chmodSync(path.join(cfg, 'grades-snapshot.json'), 0o600);
+  write(path.join(logs, 'grades-2026-12-12.log'), '[t] 失败\n=== 结束（退出码 3） ===\n', 0o644);
+
+  const c2 = new Client({ HOME: customHome });
+  try {
+    const s2 = JSON.parse(textOf(await c2.call('jw_status', {})));
+    const snap2 = s2.files.find((f) => f.name === 'grades-snapshot.json');
+    assert.equal(snap2.mode, '0600');
+    assert.equal(snap2.permsOk, true);
+    assert.ok(!s2.issues.includes('permissions:grades-snapshot.json'));
+    assert.equal(s2.logs.grades.file, 'grades-2026-12-12.log');
+    assert.equal(s2.logs.grades.result, 'error');
+    assert.ok(s2.issues.includes('grades_result:error'));
+  } finally { await c2.close(); }
+});
+
 test('resolveScriptsDir：从 mcp/ 与根 index.mjs 垫片启动都能找到脚本目录', async () => {
   // 不设环境变量，让它在仓库里自己找。仓库脚本若尚未就位（并行重构中），ok 可能为 false，此时只验证结构。
   for (const entry of [SERVER, SHIM]) {

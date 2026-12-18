@@ -16,7 +16,17 @@
 
 set -u
 
+_EXPLICIT_NJUST_PYTHON="${NJUST_PYTHON:-}"
 source "$(cd "$(dirname "$0")" && pwd)/_common.sh"
+
+PLIST_PY="$PY"
+if [ -z "$_EXPLICIT_NJUST_PYTHON" ]; then
+  PLIST_PY="/usr/bin/python3"
+else
+  case "$PY" in
+    */.workbuddy/binaries/*) PLIST_PY="/usr/bin/python3" ;;
+  esac
+fi
 
 NJUST_LAUNCHD_PREFIX="${NJUST_LAUNCHD_PREFIX:-com.$(id -un)}"
 LABEL="${NJUST_LAUNCHD_PREFIX}.njust-grades-sync"
@@ -84,13 +94,13 @@ PLIST_CONTENT="$(/bin/cat <<PLISTEOF
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>HOME</key>
         <string>$HOME</string>
         <key>LANG</key>
         <string>zh_CN.UTF-8</string>
         <key>NJUST_PYTHON</key>
-        <string>$PY</string>
+        <string>$PLIST_PY</string>
     </dict>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
@@ -124,6 +134,9 @@ fi
 printf '%s\n' "$PLIST_CONTENT" > "$PLIST"
 /usr/bin/plutil -lint "$PLIST" >/dev/null || { echo "plist 格式校验失败" >&2; exit 1; }
 
+# 先探测：当前环境到底能不能往 launchd 域里写。
+# 受限环境（Agent 沙箱等）里 bootstrap 一定返回 EIO 5，但 bootout 却能成功——
+# 所以绝不能在探测之前先 bootout，否则会把已经生效的任务卸掉且装不回去。
 PROBE_LABEL="${NJUST_LAUNCHD_PREFIX}.launchd-probe"
 PROBE_PLIST="$(/usr/bin/mktemp /tmp/launchd-probe-XXXXXX.plist)"
 cat > "$PROBE_PLIST" <<PROBEEOF
@@ -145,6 +158,7 @@ fi
 /bin/rm -f "$PROBE_PLIST"
 
 LOADED=0
+STALE=0
 if [ "$CAN_LOAD" -eq 1 ]; then
   /bin/launchctl bootout "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
   if /bin/launchctl bootstrap "gui/$UID_NUM" "$PLIST" >/dev/null 2>&1; then
@@ -156,7 +170,11 @@ if [ "$CAN_LOAD" -eq 1 ]; then
     LOADED=0
   fi
 else
-  /bin/launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 && LOADED=1
+  # 无权写入 launchd 域：只落 plist，不动任何已载入的任务
+  if /bin/launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
+    LOADED=1
+    STALE=1
+  fi
 fi
 
 printf '%-8s %s\n' "任务名" "$LABEL"
@@ -166,14 +184,29 @@ printf '%-8s %s\n' "日志" "$LOG_DIR/grades-*.log"
 printf '%-8s %s\n' "plist" "$PLIST"
 echo
 
-if [ "$LOADED" -eq 1 ]; then
+if [ "$LOADED" -eq 1 ] && [ "$STALE" -eq 0 ]; then
   printf '%-8s %s\n' "状态" "已载入并生效"
-else
-  printf '%-8s %s\n' "状态" "plist 已就位，但当前环境无权写入 launchd 域"
   echo
-  echo "在「终端」里跑一次让它立刻生效（不跑也行：下次登录会自动载入）："
+  /bin/launchctl print "gui/$UID_NUM/$LABEL" 2>/dev/null | /usr/bin/grep -E 'state|program|runs|last exit' | /usr/bin/head -8 || true
+elif [ "$LOADED" -eq 1 ] && [ "$STALE" -eq 1 ]; then
+  printf '%-8s %s\n' "状态" "任务在跑，但仍是旧配置——新 plist 需要重载才生效"
+  echo
+  echo "当前环境无权写入 launchd 域，请在「终端」里跑这几条重载："
+  echo "     launchctl bootout gui/$UID_NUM/$LABEL"
+  echo "     launchctl bootstrap gui/$UID_NUM \"$PLIST\""
+else
+  printf '%-8s %s\n' "状态" "plist 已就位，但当前环境无权写入 launchd 域（bootstrap 返回 EIO）"
+  echo
+  echo "任务暂时不会自动生效。二选一激活："
+  echo
+  echo "  a) 在本机「终端」里跑一次这条命令，立刻生效："
   echo "     launchctl bootstrap gui/$UID_NUM \"$PLIST\""
   echo
-  echo "  立刻试跑："
+  echo "  b) 不着急的话：~/Library/LaunchAgents 里的任务会在下次登录 / 重启时由 launchd 自动载入。"
+  echo
+  echo "  验证是否生效："
+  echo "     launchctl print gui/$UID_NUM/$LABEL | head -20"
+  echo
+  echo "  想立刻试跑一次："
   echo "     launchctl kickstart -k gui/$UID_NUM/$LABEL"
 fi

@@ -85,9 +85,14 @@ log "=== 开始（第 1 周周一 = ${NJUST_TERM_START}，脚本自动算周次�
 # ---------- 0) 等网络就绪 ----------
 # 开机 / 登录后 Wi-Fi 常常还没连上，此时直接抓取会误报失败。等最多 60 秒。
 net_ok() {
-  local code
-  code="$(/usr/bin/curl -s -m 4 -o /dev/null -w '%{http_code}' 'https://xg.njust.edu.cn/' 2>/dev/null)"
-  [ -n "$code" ] && [ "$code" != "000" ]
+  local url code
+  for url in 'https://ids.njust.edu.cn/' 'https://bkjw.njust.edu.cn/' 'https://xg.njust.edu.cn/'; do
+    code="$(/usr/bin/curl -s -m 4 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)"
+    if [ -n "$code" ] && [ "$code" != "000" ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 if ! net_ok; then
   log "网络尚未就绪，等待中…"
@@ -181,9 +186,9 @@ mark_maintenance() {  # $1=说明
 if ! njust_probe_xg >/dev/null 2>&1; then
   xg_rc=$?
   if [ "$xg_rc" -eq 4 ]; then
-    log "[maintenance] 学工网关 503/维护中（课表走教务不受影响，考试部分将跳过）。"
+    log "[maintenance] 学工网关 503/维护中（课表与考试均优先走教务，不受学工影响）。"
   elif [ "$xg_rc" -eq 5 ]; then
-    log "[network] 学工网关网络层故障（课表走教务不受影响，考试部分将跳过）。"
+    log "[network] 学工网关网络层故障（课表与考试均优先走教务，不受学工影响）。"
   fi
 fi
 
@@ -233,7 +238,7 @@ repair_sso() {
 # 考试同步：认证失效时先自愈再重试一次
 sync_exams() {
   [ -x "$SKILL_DIR/scripts/sync-exams.py" ] || return 0
-  local out rc attempt=1 n
+  local out rc attempt=1 counts n_created n_deleted
   while :; do
     log "--- sync-exams.py（第 $attempt 次）---"
     out="$("$SKILL_DIR/scripts/sync-exams.py" 2>&1)"
@@ -241,9 +246,27 @@ sync_exams() {
     printf '%s\n' "$out" | while IFS= read -r line; do log "  $line"; done
     log "--- 结束（退出码 ${rc}） ---"
     if [ "$rc" -eq 0 ]; then
-      n="$(printf '%s\n' "$out" | /usr/bin/python3 -c 'import json,sys;print(json.load(sys.stdin).get("created",0))' 2>/dev/null || echo 0)"
-      if [ "${n:-0}" -gt 0 ] 2>/dev/null; then
-        notify "日历新增 ${n} 场考试安排。"
+      counts="$(printf '%s\n' "$out" | "$PY" -c 'import json,sys
+s=sys.stdin.read()
+j=s.rfind("}")
+d={}
+i=j
+while i!=-1 and j!=-1:
+  i=s.rfind("{",0,i)
+  if i==-1: break
+  try:
+    d=json.loads(s[i:j+1]); break
+  except Exception:
+    pass
+print("%d %d" % (int(d.get("created") or 0), int(d.get("deleted") or 0)))' 2>/dev/null || echo "0 0")"
+      n_created="${counts%% *}"
+      n_deleted="${counts#* }"
+      if [ "${n_created:-0}" -gt 0 ] 2>/dev/null && [ "${n_deleted:-0}" -gt 0 ] 2>/dev/null; then
+        notify "日历新增 ${n_created} 场、删除 ${n_deleted} 场考试安排。"
+      elif [ "${n_created:-0}" -gt 0 ] 2>/dev/null; then
+        notify "日历新增 ${n_created} 场考试安排。"
+      elif [ "${n_deleted:-0}" -gt 0 ] 2>/dev/null; then
+        notify "日历删除 ${n_deleted} 场已取消/改期考试安排。"
       fi
       return 0
     fi
@@ -253,7 +276,7 @@ sync_exams() {
       return 4
     fi
     if [ "$rc" -eq 2 ] && [ "$attempt" -lt 2 ]; then
-      log "[exam] 学工认证失效，尝试自愈…"
+      log "[exam] 认证失效，尝试自愈…"
       repair_sso && { attempt=$((attempt + 1)); continue; }
     fi
     log "[exam] 本次跳过考试同步（不影响课表）。"
@@ -262,7 +285,7 @@ sync_exams() {
 }
 
 # ---------- 1.5) 考试安排同步（纯 HTTP） ----------
-# 考试走学工，课表主源是教务：考试挂了只跳过考试部分，**不挡课表**。
+# 课表与考试均以教务为主源、学工仅作回退：考试挂了只跳过考试部分，**不挡课表**。
 # （旧逻辑「考试判维护 → 整轮退出 + 2 小时冷却」在学工宕机期间会把
 #   教务课表一起冻住——2026-12-16 的调课就是这么没进日历的。）
 sync_exams

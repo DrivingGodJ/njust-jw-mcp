@@ -70,7 +70,9 @@ jw_fetch() {
 }
 
 # 2) 教务优先；教务不可用再回退学工（fetch-schedule-http，可自愈重捕）
+SOURCE=""
 if jw_fetch "$OUT" "$WEEKS"; then
+  SOURCE="jw"
   echo "获取: 教务课表（纯 HTTP，无浏览器）"
 else
   echo "教务课表不可用，回退学工接口…"
@@ -80,6 +82,7 @@ else
     --out "$OUT" > "$HTTP_OUT" 2>&1 || http_rc=$?
 
   if [ "$http_rc" -eq 0 ] && [ -s "$OUT" ]; then
+    SOURCE="xg"
     echo "获取: 学工回退（教务不可用，改以学工课表为准）"
   elif [ "$http_rc" -eq 4 ]; then
     # 学工也维护/异常（网关回维护页、5xx、或整批 0 条）。浏览器路径也没用：
@@ -93,10 +96,10 @@ else
     # 还可能把本就不稳的链路压得更慢（2026-12-01 20:00、12-02 00:00 各一次）。
     # 直接让上游「等一会儿再试」，什么都别修。
     if [ "$http_rc" -eq 5 ]; then
-    tail -3 "$HTTP_OUT" | sed 's/^/  /'
-    echo "RESULT=network 网络层故障（非认证问题），本次跳过，稍后自动重试"
-    exit 5
-  fi
+      tail -3 "$HTTP_OUT" | sed 's/^/  /'
+      echo "RESULT=network 网络层故障（非认证问题），本次跳过，稍后自动重试"
+      exit 5
+    fi
   if [ "$http_rc" -eq 2 ]; then
     echo "HTTP 认证失效（网关 token 过期）"
   else
@@ -157,19 +160,23 @@ else
     printf '%s\n' "$fetch_res" | tail -5
     exit 3
   fi
+  SOURCE="browser"
   echo "获取: 浏览器（${SPACE}）"
 fi
 fi
 
 # 4) 与日历比对：相同不动，有差异才替换
-#    --extra 是「学工接口抓不到但日历里应该有」的事件，必须带上：
-#      data/extra_courses.json  教务系统独有课程（体育/英语等）
-#      data/study_hall.json     晚自习（自定义时段）
+#    --extra 是「特定源抓不到但日历里应该有」的事件：
+#      data/extra_courses.json  仅学工/浏览器回退时需要（教务主源已包含体育/英语等全部课程）
+#      data/study_hall.json     晚自习（自定义时段，任何源都要带上）
 #    不带的话它们会被同步逻辑当成多余事件删掉。
 EXTRA_ARGS=()
-for f in "$NJUST_DATA_DIR/extra_courses.json" "$NJUST_DATA_DIR/study_hall.json"; do
-  [ -f "$f" ] && EXTRA_ARGS+=(--extra "$f")
-done
+if [ "$SOURCE" != "jw" ] && [ -f "$NJUST_DATA_DIR/extra_courses.json" ]; then
+  EXTRA_ARGS+=(--extra "$NJUST_DATA_DIR/extra_courses.json")
+fi
+if [ -f "$NJUST_DATA_DIR/study_hall.json" ]; then
+  EXTRA_ARGS+=(--extra "$NJUST_DATA_DIR/study_hall.json")
+fi
 
 # 排除规则（已调课/取消的课，如「工业设计概论 周五」）：必须带上，
 # 否则这些课会被同步逻辑按课表数据重新写回日历。

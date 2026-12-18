@@ -2,6 +2,8 @@
 """Unit tests for skills/njust-campus-automation/scripts."""
 
 import http.server
+import importlib.machinery
+import importlib.util
 import json
 import os
 import py_compile
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL_DIR = os.path.join(REPO_ROOT, "skills", "njust-campus-automation")
@@ -298,27 +301,89 @@ class TestCliScripts(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("com.example.ci.%s" % suffix, r.stdout)
             self.assertNotIn("com.drivinggodj", r.stdout)
+            self.assertIn("/opt/homebrew/bin", r.stdout)
+            self.assertNotIn(".workbuddy/binaries", r.stdout)
 
-    def test_uninstall_help_and_unknown_flag_safe(self):
+        # Even if caller inherited a WorkBuddy python path, plist NJUST_PYTHON must not embed it
+        wb_env = env.copy()
+        wb_env["NJUST_PYTHON"] = "/tmp/user/.workbuddy/binaries/python3.12"
+        for script_name in ("install-launchd.sh", "install-grades-launchd.sh"):
+            r = subprocess.run(
+                ["/bin/zsh", os.path.join(SCRIPTS_DIR, script_name), "--dry-run"],
+                capture_output=True, text=True, env=wb_env, timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn(".workbuddy/binaries", r.stdout)
+            self.assertIn("/usr/bin/python3", r.stdout)
+
+    def test_cb_sh_executable_and_default_resolved(self):
+        cb_sh = os.path.join(SCRIPTS_DIR, "cb.sh")
+        self.assertTrue(os.path.isfile(cb_sh))
+        self.assertTrue(os.access(cb_sh, os.X_OK))
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.copy()
+            try:
+                os.environ["NJUST_CONFIG_FILE"] = os.path.join(tmp, "none.json")
+                os.environ.pop("NJUST_CB_SH", None)
+                os.environ.pop("CB_SH", None)
+                self.assertEqual(os.path.realpath(cfg.get_cb_sh()), os.path.realpath(cb_sh))
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+
+    def test_uninstall_help_status_dry_run_and_unknown_flag_safe(self):
         with tempfile.TemporaryDirectory() as tmp:
             la = os.path.join(tmp, "Library", "LaunchAgents")
             os.makedirs(la)
             plist = os.path.join(la, "com.example.ci.njust-schedule-sync.plist")
+            grades_plist = os.path.join(la, "com.example.ci.njust-grades-sync.plist")
             with open(plist, "w") as f:
+                f.write("<plist/>")
+            with open(grades_plist, "w") as f:
                 f.write("<plist/>")
             env = os.environ.copy()
             env["HOME"] = tmp
             env["NJUST_LAUNCHD_PREFIX"] = "com.example.ci"
+            uninstall = os.path.join(SCRIPTS_DIR, "uninstall-launchd.sh")
 
             r_help = subprocess.run(
-                ["/bin/zsh", os.path.join(SCRIPTS_DIR, "uninstall-launchd.sh"), "--help"],
+                ["/bin/zsh", uninstall, "--help"],
                 capture_output=True, text=True, env=env, timeout=10,
             )
             self.assertEqual(r_help.returncode, 0, r_help.stderr)
             self.assertTrue(os.path.exists(plist))
 
+            r_status = subprocess.run(
+                ["/bin/zsh", uninstall, "--status", "--all"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(r_status.returncode, 0, r_status.stderr)
+            self.assertIn("com.example.ci.njust-schedule-sync", r_status.stdout)
+            self.assertIn("com.example.ci.njust-grades-sync", r_status.stdout)
+            self.assertIn("存在", r_status.stdout)
+            self.assertTrue(os.path.exists(plist))
+            self.assertTrue(os.path.exists(grades_plist))
+
+            r_dry = subprocess.run(
+                ["/bin/zsh", uninstall, "--dry-run", "--all"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+            self.assertIn("[dry-run]", r_dry.stdout)
+            self.assertTrue(os.path.exists(plist))
+            self.assertTrue(os.path.exists(grades_plist))
+            self.assertFalse(os.path.exists(plist + ".disabled"))
+
+            r_dry_purge = subprocess.run(
+                ["/bin/zsh", uninstall, "--dry-run", "--purge", "--grades"],
+                capture_output=True, text=True, env=env, timeout=10,
+            )
+            self.assertEqual(r_dry_purge.returncode, 0, r_dry_purge.stderr)
+            self.assertIn("[dry-run]", r_dry_purge.stdout)
+            self.assertTrue(os.path.exists(grades_plist))
+
             r_bad = subprocess.run(
-                ["/bin/zsh", os.path.join(SCRIPTS_DIR, "uninstall-launchd.sh"), "--bogus"],
+                ["/bin/zsh", uninstall, "--bogus"],
                 capture_output=True, text=True, env=env, timeout=10,
             )
             self.assertEqual(r_bad.returncode, 2)
@@ -382,6 +447,273 @@ class TestCliScripts(unittest.TestCase):
                 capture_output=True, text=True, env=env, timeout=10,
             )
             self.assertEqual(r_chk.returncode, 0, r_chk.stdout + r_chk.stderr)
+
+
+class TestScheduleAndExamSync(unittest.TestCase):
+    @staticmethod
+    def _load_script_module(name, filename):
+        path = os.path.join(SCRIPTS_DIR, filename)
+        loader = importlib.machinery.SourceFileLoader(name, path)
+        spec = importlib.util.spec_from_loader(name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_eventkit_load_entries_period_overlap(self):
+        mod = self._load_script_module("sync_schedule_eventkit_mod", "sync-schedule-eventkit.py")
+        self.assertFalse(mod.periods_overlap("01-02", "08-10"))
+        self.assertFalse(mod.periods_overlap("06-07", "08-10"))
+        self.assertTrue(mod.periods_overlap("08-09", "08-10"))
+        self.assertTrue(mod.periods_overlap("08", "08-10"))
+        self.assertTrue(mod.periods_overlap("custom", "08-10"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            main_json = os.path.join(tmp, "main.json")
+            extra_json = os.path.join(tmp, "extra.json")
+            excl_json = os.path.join(tmp, "excl.json")
+            with open(main_json, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"courseName": "数学实验", "weekday": 1, "week": 5, "classPeriod": "01-02",
+                     "teacherName": "A", "classroom": "机房1"},
+                    {"courseName": "数学实验", "weekday": 1, "week": 5, "classPeriod": "06-07",
+                     "teacherName": "A", "classroom": "机房2"},
+                    {"courseName": "数学实验", "weekday": 1, "week": 5, "classPeriod": "08-09",
+                     "teacherName": "旧", "classroom": "旧教室"},
+                ], f, ensure_ascii=False)
+            with open(extra_json, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"courseName": "数学实验", "weekday": 1, "week": 5, "classPeriod": "08-10",
+                     "teacherName": "新", "classroom": "新教室"},
+                ], f, ensure_ascii=False)
+            with open(excl_json, "w", encoding="utf-8") as f:
+                json.dump([], f)
+
+            entries = mod.load_entries(main_json, [extra_json], [excl_json])
+            periods = sorted(e["classPeriod"] for e in entries)
+            self.assertEqual(periods, ["01-02", "06-07", "08-10"])
+            overridden = [e for e in entries if e["classPeriod"] == "08-10"][0]
+            self.assertEqual(overridden["classroom"], "新教室")
+
+    def test_sync_exams_lifecycle_and_guards(self):
+        mock_cb_code = """#!/usr/bin/env python3
+import json, os, sys
+from datetime import datetime, timezone
+
+state_path = os.environ["MOCK_CAL_STATE"]
+cmd = sys.argv[1]
+args = json.loads(sys.argv[2])
+
+def to_utc_z(local_str):
+    dt = datetime.strptime(local_str, "%Y-%m-%d %H:%M").astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+if os.path.exists(state_path):
+    with open(state_path, encoding="utf-8") as f:
+        db = json.load(f)
+else:
+    db = {"seq": 0, "events": []}
+
+if cmd == "events":
+    lo = to_utc_z(args["start"])
+    hi = to_utc_z(args["end"])
+    evs = [e for e in db["events"] if lo <= e["start"] <= hi]
+    print(json.dumps({"events": evs}, ensure_ascii=False))
+elif cmd == "create":
+    db["seq"] += 1
+    eid = "mock-ev-%d" % db["seq"]
+    ev = {
+        "id": eid,
+        "calendar": args.get("calendar", ""),
+        "title": args.get("title", ""),
+        "start": to_utc_z(args["start"]),
+        "end": to_utc_z(args["end"]),
+        "location": args.get("location", ""),
+        "notes": args.get("notes", ""),
+    }
+    db["events"].append(ev)
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False)
+    print(json.dumps({"event": {"id": eid}}, ensure_ascii=False))
+elif cmd == "update":
+    for ev in db["events"]:
+        if ev["id"] == args["id"]:
+            if "location" in args:
+                ev["location"] = args["location"]
+            if "notes" in args:
+                ev["notes"] = args["notes"]
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False)
+    print(json.dumps({"ok": True}))
+elif cmd == "delete":
+    db["events"] = [ev for ev in db["events"] if ev["id"] != args["id"]]
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(db, f, ensure_ascii=False)
+    print(json.dumps({"ok": True}))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            mock_cb = os.path.join(tmp, "cb.sh")
+            state_file = os.path.join(tmp, "cal_state.json")
+            exam_map_file = os.path.join(tmp, "exam-event-map.json")
+            with open(mock_cb, "w", encoding="utf-8") as f:
+                f.write(mock_cb_code)
+            os.chmod(mock_cb, 0o755)
+
+            today = datetime.now().date()
+            d_past = (today - timedelta(days=1)).strftime("%Y-%m-%d")
+            d1 = (today + timedelta(days=10)).strftime("%Y-%m-%d")
+            d1_new = (today + timedelta(days=12)).strftime("%Y-%m-%d")
+            d2 = (today + timedelta(days=15)).strftime("%Y-%m-%d")
+            d3 = (today + timedelta(days=18)).strftime("%Y-%m-%d")
+
+            def to_utc_z(local_str):
+                return datetime.strptime(local_str, "%Y-%m-%d %H:%M").astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+            # Seed one user-created event and one past managed event
+            with open(state_file, "w", encoding="utf-8") as f:
+                json.dump({
+                    "seq": 100,
+                    "events": [
+                        {
+                            "id": "user-ev-1",
+                            "calendar": "学习",
+                            "title": "个人自习安排",
+                            "start": to_utc_z(d1 + " 19:00"),
+                            "end": to_utc_z(d1 + " 21:00"),
+                            "location": "图书馆",
+                            "notes": "用户自建日程",
+                        },
+                        {
+                            "id": "past-managed-1",
+                            "calendar": "学习",
+                            "title": "旧课程 考试",
+                            "start": to_utc_z(d_past + " 09:00"),
+                            "end": to_utc_z(d_past + " 11:00"),
+                            "location": "A101",
+                            "notes": "来源：南理工教务",
+                        },
+                    ],
+                }, f, ensure_ascii=False)
+            with open(exam_map_file, "w", encoding="utf-8") as f:
+                json.dump({
+                    "past-managed-1": {
+                        "course": "旧课程",
+                        "title": "旧课程 考试",
+                        "start": d_past + " 09:00",
+                        "source": "jw",
+                    }
+                }, f, ensure_ascii=False)
+
+            old_env = os.environ.copy()
+            old_argv = sys.argv[:]
+            try:
+                os.environ["NJUST_CB_SH"] = mock_cb
+                os.environ["NJUST_EXAM_MAP"] = exam_map_file
+                os.environ["MOCK_CAL_STATE"] = state_file
+
+                mod = self._load_script_module("sync_exams_mod", "sync-exams.py")
+                self.assertEqual(mod.CB, mock_cb)
+                self.assertEqual(mod.EXAM_MAP, exam_map_file)
+                self.assertTrue(mod.is_same_exam({"title": "任意", "notes": "来源：南理工教务"}, "高数"))
+                self.assertTrue(mod.is_same_exam({"title": "任意", "notes": "来源：南理学工+"}, "高数"))
+
+                current_exams = []
+                mod.fetch_exams_jw = lambda term=None: list(current_exams)
+
+                def run_sync(*extra_args):
+                    import io
+                    from contextlib import redirect_stdout, redirect_stderr
+                    sys.argv = ["sync-exams.py", "--calendar", "学习", *extra_args]
+                    out_buf, err_buf = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                        rc = mod.main()
+                    self.assertEqual(rc, 0, err_buf.getvalue())
+                    return json.loads(out_buf.getvalue()), err_buf.getvalue()
+
+                def read_cal():
+                    with open(state_file, encoding="utf-8") as f:
+                        return json.load(f)["events"]
+
+                # 1. Create with 南理工教务 tag, verify 0600 exam_map, past event frozen
+                current_exams = [{
+                    "examCourseName": "高等数学",
+                    "examDate": d1,
+                    "examTime": f"{d1} 09:00~11:00",
+                    "examRoomName": "致新A101",
+                    "seatNo": "12",
+                    "courseNo": "MATH101",
+                    "examSessionName": "01",
+                    "source": "jw",
+                }]
+                res1, _ = run_sync()
+                self.assertEqual((res1["created"], res1["updated"], res1["deleted"]), (1, 0, 0))
+                self.assertEqual(stat.S_IMODE(os.stat(exam_map_file).st_mode), 0o600)
+                evs = read_cal()
+                created_ev = [e for e in evs if e["title"] == "高等数学 考试"][0]
+                self.assertIn("来源：南理工教务", created_ev["notes"])
+                self.assertTrue(any(e["id"] == "user-ev-1" for e in evs))
+                self.assertTrue(any(e["id"] == "past-managed-1" for e in evs))
+
+                # 2. Skip when unchanged
+                res2, _ = run_sync()
+                self.assertEqual((res2["created"], res2["skipped"], res2["deleted"]), (0, 1, 0))
+
+                # 3. Update room/seat at same time
+                current_exams[0]["examRoomName"] = "致新B202"
+                current_exams[0]["seatNo"] = "25"
+                res3, _ = run_sync()
+                self.assertEqual((res3["updated"], res3["deleted"]), (1, 0))
+                updated_ev = [e for e in read_cal() if e["id"] == created_ev["id"]][0]
+                self.assertEqual(updated_ev["location"], "致新B202")
+                self.assertIn("座位号 25", updated_ev["notes"])
+
+                # 4. Reschedule (time moved) -> creates new and deletes old managed event
+                current_exams[0]["examDate"] = d1_new
+                current_exams[0]["examTime"] = f"{d1_new} 14:00~16:00"
+                res4, _ = run_sync()
+                self.assertEqual((res4["created"], res4["deleted"]), (1, 1))
+                evs4 = read_cal()
+                self.assertFalse(any(e["id"] == created_ev["id"] for e in evs4))
+                self.assertTrue(any(e["id"] == "user-ev-1" for e in evs4))
+
+                # 5. Cancelled single exam -> deletes managed event; user & past events preserved
+                current_exams = []
+                res5, _ = run_sync()
+                self.assertEqual(res5["deleted"], 1)
+                evs5 = read_cal()
+                self.assertEqual({e["id"] for e in evs5}, {"user-ev-1", "past-managed-1"})
+
+                # 6. Create 3 future exams, then empty list triggers empty-delete guard (>=3)
+                current_exams = [
+                    {"examCourseName": "课程甲", "examDate": d1, "examTime": f"{d1} 09:00~11:00",
+                     "examRoomName": "R1", "seatNo": "1", "courseNo": "C1", "examSessionName": "01", "source": "jw"},
+                    {"examCourseName": "课程乙", "examDate": d2, "examTime": f"{d2} 09:00~11:00",
+                     "examRoomName": "R2", "seatNo": "2", "courseNo": "C2", "examSessionName": "01", "source": "jw"},
+                    {"examCourseName": "课程丙", "examDate": d3, "examTime": f"{d3} 09:00~11:00",
+                     "examRoomName": "R3", "seatNo": "3", "courseNo": "C3", "examSessionName": "01", "source": "jw"},
+                ]
+                res6, _ = run_sync()
+                self.assertEqual(res6["created"], 3)
+
+                current_exams = []
+                res_guard, err_guard = run_sync()
+                self.assertEqual(res_guard["result"], "no_exam")
+                self.assertEqual(res_guard["deleted"], 0)
+                self.assertIn("WARN", err_guard)
+                self.assertEqual(len([e for e in read_cal() if "来源：南理工教务" in e["notes"]]), 4)
+
+                # 7. --allow-empty-delete deletes the 3 future exams; past-managed-1 still frozen
+                res_allow, _ = run_sync("--allow-empty-delete")
+                self.assertEqual(res_allow["deleted"], 3)
+                self.assertEqual({e["id"] for e in read_cal()}, {"user-ev-1", "past-managed-1"})
+
+                # 8. --include-past deletes the past managed event, user-ev-1 still untouched
+                res_past, _ = run_sync("--include-past")
+                self.assertEqual(res_past["deleted"], 1)
+                self.assertEqual({e["id"] for e in read_cal()}, {"user-ev-1"})
+            finally:
+                sys.argv = old_argv
+                os.environ.clear()
+                os.environ.update(old_env)
 
 
 class TestPublicRepoHygiene(unittest.TestCase):

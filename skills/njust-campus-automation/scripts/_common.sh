@@ -81,7 +81,14 @@ export NJUST_EGO_SPACE="${NJUST_EGO_SPACE:-南理工课表同步}"
 export NJUST_JW_SPACE="${NJUST_JW_SPACE:-南理工教务读课表}"
 export NJUST_DATA_DIR="${NJUST_DATA_DIR:-$HOME/.config/njust/data}"
 export NJUST_LAUNCHD_PREFIX="${NJUST_LAUNCHD_PREFIX:-com.$(id -un)}"
-export NJUST_CB_SH="${NJUST_CB_SH:-$HOME/.workbuddy/mcp-servers/local-calendar/cb.sh}"
+if [ -z "${NJUST_CB_SH:-}" ]; then
+  if [ -x "$NJUST_SCRIPTS_DIR/cb.sh" ]; then
+    NJUST_CB_SH="$NJUST_SCRIPTS_DIR/cb.sh"
+  else
+    NJUST_CB_SH="$HOME/.workbuddy/mcp-servers/local-calendar/cb.sh"
+  fi
+fi
+export NJUST_CB_SH
 
 njust_abs_path() {
   case "$1" in

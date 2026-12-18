@@ -154,7 +154,7 @@ def build_html(items, new_keys, data_stamp, check_stamp=""):
                          % (it.get("课程名称"), style, g, it.get("学分"),
                             it.get("考核方式"), it.get("课程性质")))
         parts.append("</table>")
-    parts.append("<p style='color:#888;font-size:12px'>由 njust-campus-login 每小时/每日自动巡检生成，"
+    parts.append("<p style='color:#888;font-size:12px'>由 njust-campus-automation 每小时/每日自动巡检生成，"
                  "数据来源：强智教务系统。</p></body></html>")
     return "\n".join(parts)
 

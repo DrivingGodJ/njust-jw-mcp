@@ -50,7 +50,7 @@ scripts/setup.sh --non-interactive    # 非交互：读取 flags / NJUST_* 环�
 | `jwSpace` | `NJUST_JW_SPACE` | `南理工教务读课表` | 教务读课表用的任务空间 |
 | `dataDir` | `NJUST_DATA_DIR` | 见上「结构约束」 | `data/*.json` 所在目录 |
 | `launchdPrefix` | `NJUST_LAUNCHD_PREFIX` | `com.$(id -un)` | launchd 标签前缀 |
-| `cbSh` | `NJUST_CB_SH` | `~/.workbuddy/mcp-servers/local-calendar/cb.sh` | CalendarBridge 调用脚本 |
+| `cbSh` | `NJUST_CB_SH` | `scripts/cb.sh`（优先，兜底 `~/.workbuddy/mcp-servers/local-calendar/cb.sh`） | CalendarBridge 调用脚本 |
 | `enrollYear` | `NJUST_ENROLL_YEAR` | `2026` | 入学年（培养方案起始学年） |
 | `currentTerm` | `NJUST_CURRENT_TERM` | `2026-2027-1` | 当前学期 |
 
@@ -181,10 +181,11 @@ HTTP 401 → RESULT=need_repair（第 1 轮禁止浏览器兜底）
   打开课表页再重试一次（不必人工先开页面）。
 - `fetch-schedule-http.py` 的 `post()` 遇到非 JSON（被重定向到登录页返回 HTML）时
   抛 `AuthFail` 而不是 traceback，否则日志里只剩堆栈、看不出是 token 过期。
-- **判断降级只看一个词**：日志里出现 `获取: 浏览器` 就说明 token 已经失效过一轮；
-  正常应该是 `获取: 纯 HTTP（无浏览器）`。定期 `grep "获取: 浏览器"` 查一下。
+- **判断降级只看日志**：现行主路径正常应为 `获取: 教务课表（纯 HTTP，无浏览器）`；若教务不可用走学工兜底会记录 `获取: 学工回退（...）`；日志里出现 `获取: 浏览器` 就说明纯 HTTP 路径已失效并隐性降级到了浏览器。定期 `grep "获取: 浏览器"` 查一下。
 
-### 考试信息（学工 xg，2026-11-18 打通）
+### 考试信息（现行：教务 bkjw 优先，学工 xg 兜底）
+
+> **现行架构注**：`sync-exams.py` 与 `sync-week.sh` 目前均**优先走教务系统（`bkjw`）纯 HTTP 接口**（复用 `auto-login.py` 维护的 `jw-cookie.json`），仅当教务不可用时才回退到下面记录的学工（`xg`）接口；因此学工单侧 503/404 不会阻塞考试与课表同步，只有教务与学工双双不可用时才判定 `maintenance`。以下保留学工侧接口与历史打通记录供排障参考。
 
 - 页面真实路由是 `/courseSchedule/exam/list`（子应用内 `/exam/list`），**左侧菜单没有「考试信息查询」这一项**，直接输 URL 进。
 - 接口：`POST https://xg.njust.edu.cn/gateway/zovecenter-saip-xg-app-course-schedule/examSchedule/list-by-student`
@@ -197,7 +198,7 @@ HTTP 401 → RESULT=need_repair（第 1 轮禁止浏览器兜底）
 - **幂等靠「同一开始时刻 + 标题含课程名或含『考』」**，所以用户手工建的「高数期中考试」这类简称条目会被**就地补全**（地点/座位/提醒），不会另建一条。**不改用户改过的标题。**
 - 模板失效自愈：`scripts/capture-exam.sh`（ego lite 已登录即可，会自己跳到考试页触发请求）。已挂进 `run-daily.sh` 第 1.5 步，失败只记日志、不影响课表同步。
 - 提醒默认提前 60 分钟（`--alarm` 可改）。
-- **教务 `exams` 可能为空而学工有数据**（2026-11-18 实测：高数期中，学工 1 条、教务 0 条）。查考试以学工为准。
+- **历史注**：2026-11-18 曾实测教务 `exams` 为空而学工有 1 条；现行 `sync-exams.py` 以教务 `bkjw` 为主源、学工 `xg` 为回退，并对托管事件（按备注标识与本地映射）做增量对账、改期更新、取消删除与历史冻结保护。
 
 ### 程序化读取课表（推荐，无需截图）
 
@@ -564,7 +565,7 @@ launchctl kickstart -k gui/$(id -u)/com.$(id -un).njust-grades-sync
 scripts/install-launchd.sh          # 默认每小时整点检查一次
 scripts/install-launchd.sh hourly   # 同上，显式写法
 scripts/install-launchd.sh 8 30     # 改成每天 08:30 一次（旧行为）
-scripts/uninstall-launchd.sh        # 注销（日历数据不动）
+scripts/uninstall-launchd.sh        # 注销（支持 --dry-run / --status；日历数据不动）
 scripts/run-daily.sh                # 手动跑一次
 scripts/run-daily.sh --force        # 忽略「本小时已成功」标记强制跑
 ```
@@ -596,9 +597,14 @@ launchctl kickstart -k gui/$(id -u)/com.$(id -un).njust-schedule-sync       # �
 
 **唯一的非脚本边界是登录**：SSO 会话过期时脚本返回 `need_login` 并发通知，必须人工在 ego lite 里登一次。不要为了「全自动」去存账号密码——本 skill 明确不保存凭据。
 
-### 教务系统（师生端）课表 + 补齐「学工系统没有的课」（`--extra`）
+### 教务系统（师生端）课表 + 学工回退下的 `--extra` 补齐
 
-**背景**：日历主数据来自「南理学工+」的课表接口。但**体育、通用英语、国防特色通识教育、大学生心理健康教育指导**这类课在该接口里查不到，只存在于教务系统（`bkjw`）。这不是 bug，是两个系统的数据范围不同。要课表完整，必须两处合并。
+> **现行架构注**：`sync-week.sh` 已切换为**教务系统（`bkjw`）纯 HTTP 为主源、学工（`xg`）/浏览器为回退**。
+> - 当主源 `bkjw` 正常时，课表直接取自教务系统，**不再需要也不会传入 `data/extra_courses.json`**；`data/study_hall.json` 与 `data/exclusions.json` 仍始终生效。
+> - 只有当教务不可用而回退到学工（`xg`）或浏览器路径时，`sync-week.sh` 才会自动带上 `--extra data/extra_courses.json` 补齐学工接口缺失的课程。
+> - 学工单侧 503/404 不会阻塞主源同步；只有教务和学工双双不可用时才触发 `maintenance`。
+
+**历史背景（学工为主源时期）**：早先日历主数据来自「南理学工+」的课表接口。但**体育、通用英语、国防特色通识教育、大学生心理健康教育指导**这类课在该接口里查不到，只存在于教务系统（`bkjw`）。这不是 bug，是两个系统的数据范围不同。走学工口径时要课表完整，必须两处合并。
 
 **进入教务系统**：门户搜「教务系统（师生端）」→ 落地 `http://bkjw.njust.edu.cn/njlgdx/framework/main.jsp`（旧版 JSP 系统）→ 首页「我的课表」→ `http://bkjw.njust.edu.cn/njlgdx/xskb/xskb_list.do?Ves632DSdyV=NEW_XSD_PYGL`（标题「学期理论课表」）。
 
@@ -627,10 +633,10 @@ scripts/refresh-extra-courses.sh    # 一键：抓学工 + 抓教务 → 比对 
 ```
 `refresh-extra-courses.sh` 会在临时空间里各开一次两个系统，比对口径是 **(课名, 星期, 周次)**：教务有、学工没有的即"教务独有课程"。教务调课后跑一次即可刷新。
 
-**`--extra` 是必须的，不是可选**：同步的删除逻辑是「远端 `njust-` 事件不在期望集合里就删」。把教务口径的课写进日历后，如果不给同步喂 `--extra`，**下一次日更就会把它们全删掉**。因此：
-- 数据文件：`data/extra_courses.json`（67 条 = 早期「教务独有课程」51 条 + 2026-09-15 新增的「教务口径覆盖」16 条）；
-- `sync-week.sh` 已自动带上 `data/extra_courses.json` 与 `data/study_hall.json`；
-- `--extra` **可重复传多个**（`action="append"`）；手动跑同步时也要记得加。
+**`--extra` 仅在学工/浏览器回退时必须**：在学工口径下，同步的删除逻辑是「远端 `njust-` 事件不在期望集合里就删」，把教务口径的课写进日历后若不喂 `--extra` 就会被删。因此：
+- 数据文件：`data/extra_courses.json`（早期「教务独有课程」+「教务口径覆盖」）；
+- `sync-week.sh` 仅在**回退学工/浏览器路径**时自动带上 `data/extra_courses.json`（主源 `bkjw` 路径不传）；`data/study_hall.json` 与 `data/exclusions.json` 则在两条路径下均始终自动带上；
+- `--extra` **可重复传多个**（`action="append"`）；手动跑学工口径同步时记得加。
 
 **`--extra` 的优先级：同一课时以 `--extra` 为准**（2026-09-15 用户定「以教务系统为准」）。去重键是「**课名 + 星期 + 周次**」，**不含节次**：教务只给到大节、学工给到具体节次，所以节次（时间）沿用学工的，教师/教室用教务的。命中时主源那条被丢弃，只留 `--extra` 那条。
 

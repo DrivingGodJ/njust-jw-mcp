@@ -95,7 +95,7 @@ TRACKED_CFG_FILES = [
     ("auth-cache.json", True),
     ("exam-template.json", True),
     ("plan-cache.json", True),
-    ("grades-snapshot.json", False),
+    ("grades-snapshot.json", True),
     ("grades-state.json", False),
     ("schedule-event-map.json", False),
     ("zhtw-menu.json", True),

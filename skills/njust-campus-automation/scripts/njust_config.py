@@ -150,9 +150,13 @@ def get_launchd_prefix():
 
 
 def get_cb_sh():
-    return os.path.expanduser(
-        get_setting(("NJUST_CB_SH", "CB_SH"), ("cbSh", "cb_sh"), DEFAULT_CB_SH)
-    )
+    configured = get_setting(("NJUST_CB_SH", "CB_SH"), ("cbSh", "cb_sh"), "")
+    if configured:
+        return os.path.expanduser(configured)
+    local_cb = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cb.sh")
+    if os.path.isfile(local_cb) and os.access(local_cb, os.X_OK):
+        return local_cb
+    return os.path.expanduser(DEFAULT_CB_SH)
 
 
 def get_enroll_year():

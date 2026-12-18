@@ -36,16 +36,16 @@ scripts/setup.sh             # 交互式配置
 
 | `data/` 文件 | 作用 | 生成 |
 |---|---|---|
-| `extra_courses.json` | 教务有、学工接口没有的课（体育 / 通用英语 / 国防通识） | `scripts/refresh-extra-courses.sh` |
-| `exclusions.json` | 已调课 / 取消的课（见 §4） | 手写 |
-| `study_hall.json` | 自定义时段，默认 `[]` | `scripts/build-study-hall.py`（**非用户要求别跑**） |
+| `extra_courses.json` | 仅在回退学工/浏览器路径时补齐教务独有课（体育 / 通用英语 / 国防通识）；主源走教务 `bkjw` 时不加载 | `scripts/refresh-extra-courses.sh` |
+| `exclusions.json` | 已调课 / 取消的课（见 §4，主源与回退均生效） | 手写 |
+| `study_hall.json` | 自定义时段，默认 `[]`（主源与回退均始终生效） | `scripts/build-study-hall.py`（**非用户要求别跑**） |
 
 安装定时（都支持 `--dry-run` 预览、`--status` 只读查看；未知参数会被拒绝）：
 
 ```bash
 scripts/install-launchd.sh               # 课表 + 考试 → 日历，每小时整点（RunAtLoad 登录补跑）
 scripts/install-grades-launchd.sh        # 成绩巡检 → 备忘录，每天 08:00（可传 7 30）
-scripts/uninstall-launchd.sh [--grades|--all] [--purge]   # 卸载；日历数据不动
+scripts/uninstall-launchd.sh [--grades|--all] [--purge] [--dry-run|--status]   # 卸载 / 预览 / 只读查状态；日历数据不动
 ```
 
 - 标签前缀默认 `com.$(id -un)`（`NJUST_LAUNCHD_PREFIX` 可覆盖）→ `<prefix>.njust-schedule-sync` / `<prefix>.njust-grades-sync`。
@@ -77,8 +77,8 @@ doctor 检查依赖、`~/.config/njust/*` 权限与新鲜度（不读内容）�
 **决策树**：
 
 1. 最新 `sync-*.log` 的 `RESULT=`：
-   - `nochange|updated` → 正常。再 `grep "获取: 浏览器"` 日志：出现就是**隐性降级**（HTTP token 已失效却被浏览器兜底掩盖）；正常应为 `获取: 纯 HTTP（无浏览器）`。降级时先 `scripts/auto-login.py all`，再 `scripts/capture-auth.sh` + `scripts/capture-exam.sh` 重捕网关 token。
-   - `maintenance` → 学校侧。**P0 类：学工网关 `xg.njust.edu.cn/gateway/xg-agg-pc/cas/login` 返回 nginx 503**，页面卡「进入系统中...」，而 CAS（`ids`）、门户（`ehall2`）、教务（`bkjw`）都正常。确认：`scripts/doctor.sh` 看 `xgGateway=maintenance HTTP 503`。**什么都别修，等学校**；成绩巡检走教务不受影响；恢复后下个整点自动继续，或 `scripts/run-daily.sh --force` 验证。
+   - `nochange|updated` → 正常。正常日志应为 `获取: 教务课表（纯 HTTP，无浏览器）`（若教务不可用走学工兜底会记录 `获取: 学工回退（...）`）。再 `grep "获取: 浏览器"` 日志：出现就是**隐性降级**（纯 HTTP 路径失效却被浏览器兜底掩盖）。降级时先 `scripts/auto-login.py all`，若仍走学工则再 `scripts/capture-auth.sh` + `scripts/capture-exam.sh` 重捕网关 token。
+   - `maintenance` → 学校侧。课表与考试均**优先走教务（`bkjw`）纯 HTTP，学工（`xg`）仅作回退**；只有**教务与学工双双不可用**（5xx / 维护页 / 空数据）时才触发 `maintenance`，**学工单侧 503/404 不会阻塞课表与考试同步**。确认：`scripts/doctor.sh` 看各端状态。**什么都别修，等学校**；成绩巡检同样走教务；恢复后下个整点自动继续，或 `scripts/run-daily.sh --force` 验证。
    - `network` → 网络层。TCP 通但 TLS 被掐、`SSL`/`EOF`/`Connection refused`/`timed out` 都算。先查下面的 DNS / 代理坑，不要动 SSO。
    - `need_repair` → 认证失效。若同时 xg 网关 503，其实是 `maintenance`（脚本会先探测）；否则 `scripts/repair-sso.sh`（密码→CASTGC→注入浏览器），再重捕 token，再 `scripts/run-daily.sh --force`。
    - `need_login` → 让用户在 ego lite 里手动登录门户一次，再 `--force`。密码登录被拒也走这里；**不要绕验证码**。
@@ -92,7 +92,7 @@ doctor 检查依赖、`~/.config/njust/*` 权限与新鲜度（不读内容）�
 
 ## 4. 日历与备忘录运维规则
 
-**日历**（走 `CalendarBridge.app` / EventKit，**不用 AppleScript / CalDAV**；沙箱进程可直接写）：
+**日历**（走 `CalendarBridge.app` / EventKit，默认通过仓库自包含的 `scripts/cb.sh` 调用，兜底回退旧 WorkBuddy `cb.sh`，**不用 AppleScript / CalDAV**；沙箱进程可直接写）：
 
 - **改动范围纪律**（用户明确要求：「不要改日历的其他部分，我会自己加减」）：只改被要求的内容。
   - 只改某门课 → `--only-course <课名>`（可重复）；只改某周 → `--weeks` 传窄范围。
@@ -100,7 +100,7 @@ doctor 检查依赖、`~/.config/njust/*` 权限与新鲜度（不读内容）�
   - **历史冻结**：`--sync` 默认不动今天之前的事件，确需回填才加 `--include-past`。
   - 只增改删映射 `~/.config/njust/schedule-event-map.json` 里记录的事件，用户自己加的日程绝不碰。
   - 动手前先 `--dry-run` 预览「会增/改/删什么」，给用户看再执行。
-- **`--extra` 是必须的**：教务口径的课靠 `data/extra_courses.json` 喂给同步，否则下次日更会把它们当「多余」删掉；同一课时以 `--extra` 为准。教务 / 学工出现分歧：重抓两份 → `scripts/build-jw-diff.py`（只增不改）→ 同步。
+- **`--extra` 仅在回退学工/浏览器路径需要**：主源走教务（`bkjw`）时 `sync-week.sh` **不传** `data/extra_courses.json`（只加载 `data/study_hall.json` 与 `data/exclusions.json`）；仅当回退到学工（`xg`）或浏览器路径时才需带上 `extra_courses.json` 补齐学工缺失的课，否则在学工口径下会被当「多余」删掉（同一课时以 `--extra` 为准）。教务 / 学工出现分歧且需走学工口径时：重抓两份 → `scripts/build-jw-diff.py`（只增不改）→ 同步。
 - **自定义事件 / 排除**：`data/exclusions.json` 规则 `{"courseName": "…", "weekday": "5", "note": "…"}`（`courseName` 必填精确匹配；可选 `weekday`、`classPeriod`、`classroom`、`week`）。用户手删了**今天及以后**的 `njust-` 事件，下次同步会写回，要永久删就写进 `exclusions.json`。删自定义事件：清空对应 `data/*.json` → 手删日历条目 → 从 `schedule-event-map.json` 移除 uid → `run-daily.sh --force` 验证「新增 0」。
 - 学工课表数据**不是每天变**（可能批量补全），`unique=` 条数突变时先全量 diff 给用户看，别直接同步。调课口径系统里没有，最终要问用户。
 
@@ -112,7 +112,7 @@ doctor 检查依赖、`~/.config/njust/*` 权限与新鲜度（不读内容）�
 
 ## 5. 安全与隐私
 
-- `~/.config/njust/` 下 `credential.json`、`cas-jar.txt`、`jw-cookie.json`、`auth-cache.json`、`zhtw-menu.json`、`exam-template.json` 一律 **`chmod 600`**；`doctor.sh` / `jw_status` 会报过宽权限。
+- `~/.config/njust/` 下 `credential.json`、`cas-jar.txt`、`jw-cookie.json`、`auth-cache.json`、`zhtw-menu.json`、`exam-template.json`、`grades-snapshot.json` 一律 **`chmod 600`**；`doctor.sh` / `jw_status` 会报过宽权限。
 - **绝不在回复、日志、stdout、commit 里输出**密码、`CASTGC`、`H-Zove-Token`、cookie、完整学号 / 身份证。调试只打印头名与长度。唯一允许落盘 token 的位置是 `~/.config/njust/auth-cache.json`（0600）。
 - 本仓库是**公开仓库**：不提交凭据 / cookie / 真实学号 / Apple ID / `data/*.json`；脚本里不硬编码用户名（launchd 前缀用 `com.$(id -un)`）。提交前 `python3 -m unittest discover -s tests` 会扫描 PII。
 - 登录只代表访问能力，**不代表授权**提交、选课、退课、缴费等写操作；本 skill 全是只读 + 写本机日历 / 备忘录。zhtw 的报名 / 审核按钮不要碰。
