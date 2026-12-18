@@ -80,6 +80,10 @@ const CAPTURE_ZHTW = path.join(SKILL, 'capture-zhtw.sh');
 const OPEN_APP = path.join(SKILL, 'open-campus-app.sh');
 const REPAIR_SSO = path.join(SKILL, 'repair-sso.sh');
 const DOCTOR = path.join(SKILL, 'doctor.sh');
+const REFRESH_ZHTW = path.join(SKILL, 'refresh-zhtw-menu.py');
+const MINT_XG = path.join(SKILL, 'mint-xg-token.py');
+const NCONFIG = path.join(SKILL, 'njust_config.py');
+const NO_BROWSER = () => process.env.NJUST_NO_BROWSER === '1';
 
 const HOME = os.homedir();
 const CONFIG_DIR = path.join(HOME, '.config', 'njust');
@@ -126,7 +130,7 @@ function tail(s, n = 1500) {
 
 const HINTS = {
   jw: 'jw_refresh_login 重建登录态后重试一次；仍失败说明密码变更或 CAS 改版，需人工处理（见 skill 的 doctor.sh）。',
-  zhtw: '智慧团委的模块令牌失效或缺失：调 jw_zhtw_capture 重抓一次；再失败可先 jw_refresh_login。',
+  zhtw: '智慧团委模块令牌已支持纯 HTTP 自动刷新（jw_zhtw_capture / refresh-zhtw-menu.py，无需浏览器）；仍失败可先 jw_refresh_login。',
   sso: '需要人工介入：密码可能已变更或 CAS 改版，请在浏览器登录一次，或运行 skill 的 setup.sh 更新凭据。',
   capture: '浏览器抓取依赖 ego lite 已登录；请先在 ego lite 中完成一次登录。',
   open: '需要人工在 ego lite 中登录一次。',
@@ -505,9 +509,9 @@ const TOOLS = [
     name: 'jw_zhtw_capture',
     title: '抓取智慧团委模块令牌',
     description:
-      '重抓智慧团委的模块令牌（每个功能页的 me 参数，缓存在 ~/.config/njust/zhtw-menu.json）。' +
-      '首次使用、换设备、或 jw_clubs / jw_activities 报「缓存里没有 xx 的令牌」时跑一次。' +
-      '纯 HTTP 无法自动发现这些令牌，必须借一次浏览器读页面状态，约 10 秒。',
+      '刷新智慧团委的模块令牌（每个功能页的 me 参数，缓存在 ~/.config/njust/zhtw-menu.json）。' +
+      '纯 HTTP（POST /zhtw/ctx）自动刷新，无需浏览器，约 3 秒；仅在接口改版时才回退浏览器。' +
+      '查询工具遇到令牌失效也会自动刷新，一般不用手动调。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -539,8 +543,8 @@ const TOOLS = [
     name: 'jw_repair_sso',
     title: '学工 SSO 自愈',
     description:
-      '学工（xg）SSO 自愈：用密码链路重建 CASTGC 再注入浏览器，避免每天人工在 ego lite 点一次登录。' +
-      '课表同步报 need_login 时用它。约 45 秒。若学校网关维护（503）则不要用，重试也没用。',
+      '学工（xg）自愈：纯 HTTP 用密码链路重建 CASTGC 并重铸学工网关令牌（auth-cache / exam-template），无需浏览器，几秒完成；' +
+      '仅纯 HTTP 失败且未设 NJUST_NO_BROWSER=1 时才回退浏览器注入。若学校网关维护（503）则不要用，重试也没用。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -644,7 +648,7 @@ const STATUS_FILES = [
   { name: 'jw-cookie.json', role: 'session', secret: true, advice: '缺失：jw_refresh_login 重建教务会话' },
   { name: 'auth-cache.json', role: 'cache', secret: true, advice: null },
   { name: 'grades-snapshot.json', role: 'cache', secret: true, advice: null },
-  { name: 'zhtw-menu.json', role: 'cache', secret: true, advice: '缺失：jw_zhtw_capture 抓一次智慧团委模块令牌' },
+  { name: 'zhtw-menu.json', role: 'cache', secret: true, advice: '缺失：首次查询会自动纯 HTTP 刷新，也可手动调 jw_zhtw_capture（无需浏览器）' },
   { name: 'exam-template.json', role: 'cache', secret: false, advice: null },
   { name: 'plan-cache.json', role: 'cache', secret: false, advice: null },
   { name: 'config.json', role: 'config', secret: false, advice: null },
@@ -898,7 +902,7 @@ async function callTool(name, args) {
     // 维护 / 网络问题换浏览器也没用，直接报
     if (a.code === 4 || a.code === 5 || a.timedOut) throw failFromRun(a, 'sso');
     // 兜底：打开浏览器（只有密码登录也被挡住时才走这条）
-    if (!fs.existsSync(CAPTURE)) throw failFromRun(a, 'sso');
+    if (NO_BROWSER() || !fs.existsSync(CAPTURE)) throw failFromRun(a, 'sso');
     const b = await run(ZSH, [CAPTURE, args.space || '南理工教务'], 130000);
     if (b.code !== 0) {
       const e = failFromRun(a, 'sso');
@@ -967,21 +971,32 @@ async function callTool(name, args) {
   }
 
   if (name === 'jw_zhtw_capture') {
-    ensureScript(CAPTURE_ZHTW);
+    const readCache = () => {
+      try {
+        const cached = JSON.parse(fs.readFileSync(ZHTW_CACHE, 'utf8'));
+        return Object.keys(cached.modules || {});
+      } catch { return null; }
+    };
+    // 首选：纯 HTTP 刷新（/zhtw/ctx），不需要浏览器
+    let httpFail = null;
+    if (fs.existsSync(REFRESH_ZHTW)) {
+      const h = await run(PYTHON, [REFRESH_ZHTW], 90000);
+      if (h.code === 0) {
+        const modules = readCache();
+        return { ok: true, method: 'http', cache: ZHTW_CACHE, moduleCount: modules ? modules.length : null, modules, log: tail(h.stdout || h.stderr, 2000) };
+      }
+      if (h.code === 4 || h.code === 5 || h.timedOut) throw failFromRun(h, 'zhtw');
+      httpFail = h;
+    }
+    // 兜底：浏览器抓取（仅在允许且脚本存在时）
+    if (NO_BROWSER() || !fs.existsSync(CAPTURE_ZHTW)) {
+      if (httpFail) throw failFromRun(httpFail, 'zhtw');
+      ensureScript(REFRESH_ZHTW);
+    }
     const r = await run(ZSH, [CAPTURE_ZHTW, args.space || '南理工课表同步'], 180000);
     if (r.code !== 0) throw failFromRun(r, 'capture');
-    let modules = null;
-    try {
-      const cached = JSON.parse(fs.readFileSync(ZHTW_CACHE, 'utf8'));
-      modules = Object.keys(cached.modules || {});
-    } catch { /* 缓存读不到就不报模块数 */ }
-    return {
-      ok: true,
-      cache: ZHTW_CACHE,
-      moduleCount: modules ? modules.length : null,
-      modules,
-      log: tail(r.stdout, 2000),
-    };
+    const modules = readCache();
+    return { ok: true, method: 'browser', cache: ZHTW_CACHE, moduleCount: modules ? modules.length : null, modules, log: tail(r.stdout, 2000) };
   }
 
   if (name === 'jw_open_app') {
@@ -1010,11 +1025,31 @@ async function callTool(name, args) {
   }
 
   if (name === 'jw_repair_sso') {
+    // 首选：纯 HTTP（CAS 密码登录 → 学工网关铸令牌），不需要浏览器
+    if (fs.existsSync(AUTO_LOGIN) && fs.existsSync(MINT_XG)) {
+      if (fs.existsSync(NCONFIG)) {
+        const p = await run(PYTHON, [NCONFIG, 'probe-xg'], 20000);
+        if (p.code === 4) return { ok: false, exitCode: 4, kind: 'maintenance', retryable: false, hint: '学校网关维护中（503），不要重试，稍后再查', output: '', log: tail(p.stderr) };
+        if (p.code === 5) return { ok: false, exitCode: 5, kind: 'network_error', retryable: true, hint: '网络错误，稍后重试', output: '', log: tail(p.stderr) };
+      }
+      const a = await run(PYTHON, [AUTO_LOGIN, 'cas'], 120000);
+      if (a.code === 4 || a.code === 5 || a.timedOut) throw failFromRun(a, 'sso');
+      if (a.code === 0) {
+        const m = await run(PYTHON, [MINT_XG, '--json'], 90000);
+        if (m.code === 0) {
+          return { ok: true, method: 'http', exitCode: 0, kind: 'ok', retryable: false, hint: '已通过纯 HTTP 重建 CAS 与学工令牌（无需浏览器）', output: tail(m.stdout, 1500), log: tail(a.stderr || m.stderr, 1500) };
+        }
+        if (m.code === 4 || m.code === 5 || m.timedOut) throw failFromRun(m, 'sso');
+      }
+      if (NO_BROWSER()) throw failFromRun(a.code === 0 ? { code: 3, stdout: '', stderr: '纯 HTTP 铸学工令牌失败' } : a, 'sso');
+    }
+    // 兜底：浏览器路径
+    if (NO_BROWSER()) throw new ToolError('scripts_not_found', '纯 HTTP 自愈脚本缺失且已禁用浏览器（NJUST_NO_BROWSER=1）', { retryable: false });
     ensureScript(REPAIR_SSO);
     const r = await run(ZSH, [REPAIR_SSO, args.space || '南理工课表同步'], 150000);
     if (r.spawnError || r.timedOut) throw failFromRun(r, 'sso');
     const hint = {
-      0: '已修好',
+      0: '已修好（浏览器兜底）',
       2: '需要人工介入（密码变更 / CAS 改版）',
       3: '其他失败',
       4: '学校网关维护中（503），不要重试，稍后再查',
@@ -1022,6 +1057,7 @@ async function callTool(name, args) {
     }[r.code] || null;
     return {
       ok: r.code === 0,
+      method: 'browser',
       exitCode: r.code,
       kind: { 0: 'ok', 2: 'auth_failed', 3: 'script_error', 4: 'maintenance', 5: 'network_error' }[r.code] || 'script_error',
       retryable: r.code === 5,
@@ -1044,7 +1080,7 @@ const INSTRUCTIONS =
   '南京理工大学教务系统（bkjw）：课表、成绩、考试安排、学籍、培养方案、空闲教室、功能菜单。' +
   '数据比「南理学工+」准确。登录态可用 jw_refresh_login 纯 HTTP 全自动重建，不需要浏览器。' +
   '另含智慧团委（zhtw）：jw_clubs 社团、jw_activities 志愿活动、jw_volunteer_hours 志愿时长；' +
-  '智慧团委的模块令牌纯 HTTP 拿不到，首次使用先调 jw_zhtw_capture。' +
+  '智慧团委模块令牌与学工令牌均已支持纯 HTTP 自动刷新（jw_zhtw_capture / jw_repair_sso），查询失效时脚本会自愈，整条链路无需浏览器；设 NJUST_NO_BROWSER=1 可彻底禁用浏览器兜底。' +
   '排障先调 jw_status（纯只读自检：凭据/会话文件、权限、最近同步结果）。' +
   '错误是结构化 JSON：kind=auth_failed 提示 jw_refresh_login；kind=maintenance 表示学校维护中，不要重试或修复；kind=network_error 可稍后重试。' +
   '课表/考试→日历、成绩/培养方案→备忘录 的定时同步是 launchd 任务，由配套的 njust-campus-automation skill 负责' +

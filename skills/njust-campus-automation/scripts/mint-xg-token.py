@@ -30,6 +30,7 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -53,6 +54,8 @@ GW_ENTER_HALL = "%s/user/enterHall" % GW_BASE
 APP_KEY_SCHEDULE = "zovecenter-saip-xg-app-course-schedule"
 SCHEDULE_URL = ("https://xg.njust.edu.cn/gateway/"
                 "zovecenter-saip-xg-app-course-schedule/schedule/list-by-student")
+EXAM_URL = ("https://xg.njust.edu.cn/gateway/"
+            "zovecenter-saip-xg-app-course-schedule/examSchedule/list-by-student")
 
 ST_PAT = re.compile(r"ticket=(ST-[A-Za-z0-9-]+)")
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -115,7 +118,7 @@ def get_st(jar, timeout=20):
         if e.code in (401, 403):
             raise AuthFail("CAS 拒绝（HTTP %d），CASTGC 可能已失效" % e.code)
         raise ServiceDown("CAS 返回 HTTP %d" % e.code)
-    raise ServiceDown("CAS 未按预期 302（CASTGC 可能已失效，登录页直接 200 返回了）")
+    raise AuthFail("CAS 未按预期 302（CASTGC 已失效，登录页直接 200 返回了）")
 
 
 def _gw_post(url, headers, body_obj, timeout=20):
@@ -193,8 +196,70 @@ def _apply_xg_headers(headers, token, level_no):
     return h
 
 
+DEFAULT_STATIC_HEADERS = {
+    "Accept": "application/json, text/plain, */*",
+    "Content-Type": "application/json; charset=UTF-8",
+    "User-Agent": UA,
+    "Referer": "",
+    "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": "\"macOS\"",
+}
+
+
+def _student_no():
+    """从 credential.json 读学号（只在内存里用，不打印）。"""
+    try:
+        with open(os.path.join(CFG, "credential.json"), encoding="utf-8") as f:
+            return str((json.load(f) or {}).get("studentNo") or "")
+    except Exception:
+        return ""
+
+
+def _cold_start_cache():
+    """auth-cache / exam-template 都缺时，用内置默认头 + credential.json 学号构造基底。"""
+    sno = _student_no()
+    if not sno:
+        return None
+    term = cfg.get_current_term()  # 如 2026-2027-1
+    parts = term.split("-")
+    if len(parts) != 3:
+        return None
+    return {
+        "capturedAt": None,
+        "space": "xg",
+        "url": SCHEDULE_URL,
+        "postData": json.dumps({"schoolTerm": term, "beginYear": parts[0],
+                                "endYear": parts[1], "termNo": parts[2],
+                                "studentNo": sno, "classWeek": 1},
+                               ensure_ascii=False),
+        "headers": dict(DEFAULT_STATIC_HEADERS),
+        "cookies": [],
+    }
+
+
+def _cold_start_exam_tpl(sno_hint=""):
+    sno = sno_hint or _student_no()
+    term = cfg.get_current_term()
+    parts = term.split("-")
+    if not sno or len(parts) != 3:
+        return None
+    return {
+        "capturedAt": None,
+        "space": "xg",
+        "url": EXAM_URL,
+        "postData": json.dumps({"schoolTerm": term, "beginYear": parts[0],
+                                "endYear": parts[1], "studentNo": sno,
+                                "examDate": "", "key": "",
+                                "examDateStart": "", "examDateEnd": ""},
+                               ensure_ascii=False),
+        "headers": dict(DEFAULT_STATIC_HEADERS),
+        "cookies": [],
+    }
+
+
 def base_cache():
-    """铸币的基底：优先复用旧 auth-cache 的静态头，其次考试模板。"""
+    """铸币的基底：优先复用旧 auth-cache 的静态头，其次考试模板，最后冷启动默认基底。"""
     if os.path.exists(CACHE):
         try:
             return json.load(open(CACHE, encoding="utf-8")), "existing-cache"
@@ -220,16 +285,41 @@ def base_cache():
             "headers": tpl.get("headers") or {},
             "cookies": tpl.get("cookies") or [],
         }, "exam-template"
+    cold = _cold_start_cache()
+    if cold is not None:
+        return cold, "default-cold-start"
     return None, None
+
+
+def _run_auto_login_cas():
+    """CASTGC 缺失/失效时纯 HTTP 重建（密码 → CASTGC），不依赖浏览器。"""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto-login.py")
+    if not os.path.exists(script):
+        return False
+    try:
+        r = subprocess.run([sys.executable, script, "cas"],
+                           capture_output=True, text=True, timeout=90)
+    except Exception:
+        return False
+    return r.returncode == 0
 
 
 def main():
     want_json = "--json" in sys.argv
     os.makedirs(CFG, exist_ok=True)
-    try:
+    def _attempt():
         jar = load_jar()
         st = get_st(jar)
-        token, level_no = mint_token(st)
+        return mint_token(st)
+
+    try:
+        try:
+            token, level_no = _attempt()
+        except AuthFail:
+            # CASTGC 缺失/失效：纯 HTTP 用密码重建一次再试（可用 --no-auto-login 关闭）
+            if "--no-auto-login" in sys.argv or not _run_auto_login_cas():
+                raise
+            token, level_no = _attempt()
     except AuthFail as e:
         if want_json:
             print(json.dumps({"ok": False, "kind": "auth", "error": str(e)}, ensure_ascii=False))
@@ -264,6 +354,14 @@ def main():
     cfg.atomic_write_json(CACHE, cache, mode=0o600, indent=2)
 
     exam_updated = False
+    if not os.path.exists(EXAM_TPL):
+        try:
+            sno = str((json.loads(cache.get("postData") or "{}") or {}).get("studentNo") or "")
+        except ValueError:
+            sno = ""
+        cold_exam = _cold_start_exam_tpl(sno)
+        if cold_exam is not None:
+            cfg.atomic_write_json(EXAM_TPL, cold_exam, mode=0o600, indent=2)
     if os.path.exists(EXAM_TPL):
         try:
             with open(EXAM_TPL, encoding="utf-8") as f:

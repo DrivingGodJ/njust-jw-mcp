@@ -163,9 +163,9 @@ mkdir -p ~/.workbuddy/skills && ln -s "$SRC" ~/.workbuddy/skills/njust-campus-au
 | `jw_clubs` | 智慧团委：全校社团 / 我的社团，可按类别、关键词过滤 |
 | `jw_activities` | 智慧团委：志愿活动，按状态（招募中 / 进行中 / 已结束）查询 |
 | `jw_volunteer_hours` | 智慧团委：我的志愿时长（逐活动 + 合计） |
-| `jw_zhtw_capture` | 抓智慧团委的模块令牌，首次使用或换设备时跑一次 |
+| `jw_zhtw_capture` | 纯 HTTP 刷新智慧团委模块令牌（`/zhtw/ctx`，无需浏览器；查询时失效也会自动刷新） |
 | `jw_open_app` | 在 ego lite 里打开任意校园应用，复用已登录 SSO |
-| `jw_repair_sso` | 学工 SSO 自愈：密码重建 CASTGC 再注入浏览器 |
+| `jw_repair_sso` | 学工自愈：纯 HTTP 重建 CASTGC 并重铸学工令牌（无需浏览器，浏览器仅兜底） |
 | `jw_status` | **纯只读、零网络**的本地自检：凭据与缓存文件权限、最近日志的 `RESULT=`、是否静默回退浏览器；`probe: true` 时额外调 `doctor.sh --json` |
 
 所有 tool 都带 MCP `annotations`；失败时返回结构化错误（`auth_failed` / `maintenance` / `network_error` …），参数与错误格式见 [`mcp/README.md`](mcp/README.md)。
@@ -203,7 +203,7 @@ launchctl kickstart -k gui/$(id -u)/com.$(id -un).njust-grades-sync
 
 | 文件 | 内容 | 怎么来 |
 | --- | --- | --- |
-| `data/extra_courses.json` | 仅在回退学工/浏览器路径时补齐教务独有课（体育、通用英语、国防通识等）；主源走教务 `bkjw` 时不加载 | `scripts/refresh-extra-courses.sh` |
+| `data/extra_courses.json` | 仅在回退学工/浏览器路径时补齐教务独有课（体育、通用英语、国防通识等）；主源走教务 `bkjw` 时不加载 | `scripts/refresh-extra-courses.sh`（已弃用） |
 | `data/study_hall.json` | 晚自习这类自定义时段，默认空（主源与回退均始终生效） | `scripts/build-study-hall.py` |
 | `data/exclusions.json` | 手工排除的课程（如某周已取消的课，主源与回退均始终生效） | 手写，格式见 `*.json.example` 与 [参考手册](skills/njust-campus-automation/references/HANDBOOK.md) |
 
@@ -213,7 +213,7 @@ launchctl kickstart -k gui/$(id -u)/com.$(id -un).njust-grades-sync
 
 `bkjw` 和 `zhtw` 是两套后台。`zhtw.njust.edu.cn` 的每个功能页在菜单里都带一个自己的 `me`（base64 uuid），接口必须带 `?.me=<该模块的 me>` 才被认，只带登录会话一律返回 `{"code":-99,"msg":"您没有权限操作！"}`。
 
-这些令牌纯 HTTP 拿不到，所以第一次要借一次浏览器从页面的 Pinia 里读出来（MCP 里是 `jw_zhtw_capture`，命令行是 `scripts/capture-zhtw.sh`，约 10 秒）。抓到后写进 `~/.config/njust/zhtw-menu.json`（600）。`me` 是「用户 + 模块」维度的长期令牌，**跨会话稳定**，只有改密码或权限调整后才需要重抓。
+这些令牌现在可以纯 HTTP 自动刷新：`POST /zhtw/ctx` 返回菜单，脚本按前端规则提取（MCP 里是 `jw_zhtw_capture`，命令行是 `scripts/refresh-zhtw-menu.py`，约 3 秒）；查询遇到令牌失效时 `fetch-zhtw.py` 会自动刷新一次。`scripts/capture-zhtw.sh`（借浏览器读 Pinia）仅在接口改版时兜底。抓到后写进 `~/.config/njust/zhtw-menu.json`（600）。`me` 是「用户 + 模块」维度的长期令牌，**跨会话稳定**，只有改密码或权限调整后才需要重抓。
 
 两批接口的分页参数名不一样，放 body 会被静默忽略、永远回第 1 页：社团那批用 query `pageIndex`/`pageSize`，志愿活动那批用 `page`/`limit`。脚本里已经处理好了。
 

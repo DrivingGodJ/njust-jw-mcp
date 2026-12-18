@@ -17,7 +17,7 @@ SKIP = {'referer', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform',
 MAINT_PAT = cfg.MAINT_PAT
 
 
-def main():
+def main(_retried=False):
     out_path = None
     if '--json' in sys.argv:
         out_path = sys.argv[sys.argv.index('--json') + 1]
@@ -31,7 +31,7 @@ def main():
         return 3
     req = urllib.request.Request(tpl['url'], data=body.encode(), headers=headers, method='POST')
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with cfg.no_redirect_opener().open(req, timeout=30) as r:
             raw = r.read().decode('utf-8')
             status = r.status
     except urllib.error.HTTPError as e:
@@ -43,7 +43,17 @@ def main():
     except Exception as e:
         print('请求失败: %s' % e, file=sys.stderr)
         return 3
-    if status in (401, 403):
+    if status in (401, 403) or (status in (301, 302)):
+        if '--auto-recapture' in sys.argv and not _retried:
+            kind, code, detail = cfg.probe_xg_gateway()
+            if kind == 'maintenance':
+                print('学工网关维护中，跳过重铸', file=sys.stderr)
+                return 4
+            if kind == 'network':
+                print('学工网关网络故障，跳过重铸', file=sys.stderr)
+                return 5
+            if cfg.mint_xg_http(copy_default_to=TPL, default_name='exam-template.json') == 0:
+                return main(_retried=True)
         print('认证失效（HTTP %d），需重新捕获' % status, file=sys.stderr)
         return 2
     if status >= 500 or status == 429:

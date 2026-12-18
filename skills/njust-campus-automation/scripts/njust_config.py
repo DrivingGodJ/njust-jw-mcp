@@ -8,7 +8,9 @@ import getpass
 import json
 import os
 import re
+import shutil
 import ssl
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -337,6 +339,45 @@ def probe_xg_gateway(url=XG_GATEWAY_PROBE_URL, timeout=PROBE_TIMEOUT):
         if hit:
             return "maintenance", status, hit
     return "ok", status, ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def no_redirect_opener():
+    """不跟随重定向：学工网关 token 失效时会 302 到 error.njust.edu.cn 统一错误页，
+    跟随过去只会拿到一张看似「维护」的 200 页面，误导成维护。"""
+    return urllib.request.build_opener(
+        _NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+
+def no_browser():
+    """NJUST_NO_BROWSER=1 时一律不启动浏览器兜底。"""
+    return os.environ.get("NJUST_NO_BROWSER", "0") == "1"
+
+
+def mint_xg_http(copy_default_to=None, default_name="auth-cache.json"):
+    """纯 HTTP 铸学工 token（mint-xg-token.py；CASTGC 失效时它自带 auto-login 重建）。
+
+    返回退出码：0 成功 / 3 认证失败 / 4 学校侧异常 / 其他失败。
+    copy_default_to：自定义缓存路径与默认不同时，把刷新后的默认缓存复制过去（0600）。
+    """
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mint-xg-token.py")
+    if not os.path.exists(script):
+        return 1
+    try:
+        r = subprocess.run([sys.executable, script], capture_output=True, text=True, timeout=180)
+    except Exception:
+        return 1
+    if r.returncode == 0 and copy_default_to:
+        src = os.path.join(CONFIG_DIR, default_name)
+        dst = os.path.expanduser(copy_default_to)
+        if os.path.abspath(src) != os.path.abspath(dst) and os.path.exists(src):
+            shutil.copyfile(src, dst)
+            os.chmod(dst, 0o600)
+    return r.returncode
 
 
 def _cli():

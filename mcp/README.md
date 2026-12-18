@@ -29,14 +29,14 @@
 | `jw_clubs` | R | 全校社团 / 我的社团 | `mine?`、`category?`、`search?`、`format?` |
 | `jw_activities` | R | 志愿活动（默认「招募中」） | `status?: yrz\|zmz\|jxz\|yjs\|all`、`mine?`、`search?`、`limit?`（≤100）、`format?` |
 | `jw_volunteer_hours` | R | 我的志愿时长（逐条 + 合计） | `format?` |
-| `jw_zhtw_capture` | W | 借一次浏览器抓模块令牌 `me`（首次/换设备/令牌失效时跑，约 10 秒） | `space?` |
+| `jw_zhtw_capture` | W | 纯 HTTP 刷新模块令牌 `me`（`/zhtw/ctx`，约 3 秒，无需浏览器；仅接口改版才回退浏览器） | `space?` |
 
 ### 交互式操作
 
 | 工具 | | 作用 | 参数 |
 | --- | --- | --- | --- |
 | `jw_open_app` | W | 在 ego lite 里打开校园应用，可深链、可截图 | `space?`、`app?`、`deeplink?`（http/https）、`screenshot?`（绝对路径） |
-| `jw_repair_sso` | W | 学工（xg）SSO 自愈（约 45 秒）。学校网关维护时无效 | `space?` |
+| `jw_repair_sso` | W | 学工（xg）自愈：纯 HTTP 重建 CASTGC + 重铸网关令牌（几秒，无需浏览器）。设 `NJUST_NO_BROWSER=1` 可彻底禁用浏览器兜底；学校网关维护时无效 | `space?` |
 
 ### 自检
 

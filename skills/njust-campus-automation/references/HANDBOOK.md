@@ -629,7 +629,7 @@ launchctl kickstart -k gui/$(id -u)/com.$(id -un).njust-schedule-sync       # �
 **脚本**：
 ```bash
 scripts/fetch-schedule-jw.sh '<教务任务空间>' "$PWD/jw_detail.json"   # 抓教务课表（含教师/教室）
-scripts/refresh-extra-courses.sh    # 一键：抓学工 + 抓教务 → 比对 → 写 data/extra_courses.json
+scripts/refresh-extra-courses.sh    # [DEPRECATED，依赖浏览器，主流程已不需要] 抓学工 + 抓教务 → 比对 → 写 data/extra_courses.json
 ```
 `refresh-extra-courses.sh` 会在临时空间里各开一次两个系统，比对口径是 **(课名, 星期, 周次)**：教务有、学工没有的即"教务独有课程"。教务调课后跑一次即可刷新。
 

@@ -63,7 +63,7 @@ def _request():
     body = tpl.get('postData') or '{}'
     req = urllib.request.Request(tpl['url'], data=body.encode(), headers=headers, method='POST')
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with cfg.no_redirect_opener().open(req, timeout=30) as r:
             return r.status, r.read().decode('utf-8')
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode('utf-8', 'replace')
@@ -85,8 +85,9 @@ def fetch_exams(retry=True):
         print('[MAINT] 服务端不可用（HTTP %d），判定为维护/异常，本次不同步' % status,
               file=sys.stderr)
         raise SystemExit(4)
-    if status in (401, 403):
-        if retry and bool(arg('--auto-recapture', False)):
+    # 302 = 网关把失效 token 踢到统一错误页，按认证失效处理（先自愈，仍失败才算异常）
+    if status in (301, 302, 303, 307, 401, 403):
+        if retry and not bool(arg('--no-auto-recapture', False)):
             kind, code, detail = cfg.probe_xg_gateway()
             if kind == 'maintenance':
                 print('[MAINT] 学工网关维护中（%s %s），跳过重捕' % (code, detail), file=sys.stderr)
@@ -94,12 +95,20 @@ def fetch_exams(retry=True):
             if kind == 'network':
                 print('[NET] 学工网关网络故障（%s），跳过重捕' % detail, file=sys.stderr)
                 raise SystemExit(5)
-            cap = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'capture-exam.sh')
-            print('[AUTH] 401，尝试自动重捕…', file=sys.stderr)
-            p = subprocess.run([cap], capture_output=True, text=True, timeout=180)
-            if p.returncode == 4:
-                print('[MAINT] 学工网关维护中，跳过重捕', file=sys.stderr)
+            print('[AUTH] 令牌失效（HTTP %d），尝试纯 HTTP 自愈…' % status, file=sys.stderr)
+            mrc = cfg.mint_xg_http(copy_default_to=TPL, default_name='exam-template.json')
+            if mrc != 0 and mrc != 4 and not cfg.no_browser():
+                cap = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'capture-exam.sh')
+                print('[AUTH] 纯 HTTP 失败，回退浏览器捕获…', file=sys.stderr)
+                mrc = subprocess.run([cap], capture_output=True, text=True, timeout=180).returncode
+
+            if mrc == 4:
+                print('[MAINT] 学工网关/CAS 异常，跳过重捕', file=sys.stderr)
                 raise SystemExit(4)
+
+            class p:  # 兼容下方原有的 returncode 判断
+                returncode = mrc
+                stderr = ''
             if p.returncode == 0:
                 try:
                     status, raw = _request()
@@ -115,7 +124,7 @@ def fetch_exams(retry=True):
                     raise SystemExit(4)
             else:
                 print('[AUTH] 自动重捕失败：%s' % (p.stderr or '').strip()[:160], file=sys.stderr)
-        if 401 <= status <= 403:
+        if status in (301, 302, 303, 307, 401, 403):
             print('[AUTH] 认证失效（HTTP %d），需重新捕获考试接口' % status, file=sys.stderr)
             raise SystemExit(2)
     try:

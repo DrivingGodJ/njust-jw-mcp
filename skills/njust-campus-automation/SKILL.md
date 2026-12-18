@@ -36,7 +36,7 @@ scripts/setup.sh             # 交互式配置
 
 | `data/` 文件 | 作用 | 生成 |
 |---|---|---|
-| `extra_courses.json` | 仅在回退学工/浏览器路径时补齐教务独有课（体育 / 通用英语 / 国防通识）；主源走教务 `bkjw` 时不加载 | `scripts/refresh-extra-courses.sh` |
+| `extra_courses.json` | 仅在回退学工/浏览器路径时补齐教务独有课（体育 / 通用英语 / 国防通识）；主源走教务 `bkjw` 时不加载 | `scripts/refresh-extra-courses.sh`（已弃用） |
 | `exclusions.json` | 已调课 / 取消的课（见 §4，主源与回退均生效） | 手写 |
 | `study_hall.json` | 自定义时段，默认 `[]`（主源与回退均始终生效） | `scripts/build-study-hall.py`（**非用户要求别跑**） |
 
@@ -53,6 +53,8 @@ scripts/uninstall-launchd.sh [--grades|--all] [--purge] [--dry-run|--status]   #
 - **不要为了读 `--help` 去运行 uninstall/install 类脚本**，用 `--dry-run` / `--status`。
 - 立刻跑一次：`launchctl kickstart -k gui/$(id -u)/<prefix>.njust-schedule-sync`（成绩任务同理）。
 - 日志：`~/Library/Logs/njust-schedule-sync/sync-YYYY-MM-DD.log`、`grades-YYYY-MM-DD.log`；课表日志末行必有 `RESULT=…`。
+
+> **纯 HTTP 自愈（无需浏览器）**：学工令牌失效时 `run-daily.sh` / `capture-auth.sh` / `capture-exam.sh` / `fetch-schedule-http.py` / `sync-exams.py` / `fetch-exam-xg.py` 一律先跑 `mint-xg-token.py`（CASTGC 失效自带 `auto-login.py cas`，三步握手并同步刷新 `auth-cache.json` 与 `exam-template.json`），失败才回退 ego 浏览器；智慧团委令牌由 `refresh-zhtw-menu.py`（`POST /zhtw/ctx`）刷新，`fetch-zhtw.py` 失效时自动调用一次。`NJUST_NO_BROWSER=1` 彻底禁用浏览器兜底。日志出现「纯 HTTP 自愈成功」即正常。学工网关令牌失效表现为 302 到 `error.njust.edu.cn`，脚本按认证失效（退出码 2）处理而不是误判维护。
 
 ## 3. 体检与排障决策树
 

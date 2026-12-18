@@ -104,3 +104,24 @@ njust_json_str() {
 njust_probe_xg() {
   "$PY" "$NJUST_SCRIPTS_DIR/njust_config.py" probe-xg
 }
+
+# 纯 HTTP 铸学工 token（无需浏览器）：mint-xg-token.py 会同时刷新 auth-cache.json
+# 与 exam-template.json（CASTGC 失效时自带 auto-login.py cas 重建）。
+# 用法: njust_mint_http <默认缓存文件名> <目标输出路径>；返回 mint 的退出码（0 成功 / 3 认证 / 4 维护）。
+njust_mint_http() {
+  local name="$1" out="$2" rc=0
+  local src="$HOME/.config/njust/$name"
+  "$PY" "$NJUST_SCRIPTS_DIR/mint-xg-token.py" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    return "$rc"
+  fi
+  if [ "$out" != "$src" ] && [ -f "$src" ]; then
+    cp "$src" "$out" && chmod 600 "$out"
+  fi
+  return 0
+}
+
+# 是否允许启动浏览器兜底：NJUST_NO_BROWSER=1 或没有 ego-browser 时一律不启。
+njust_browser_allowed() {
+  [ "${NJUST_NO_BROWSER:-0}" != "1" ] && [ -x "${EGO:-}" ]
+}

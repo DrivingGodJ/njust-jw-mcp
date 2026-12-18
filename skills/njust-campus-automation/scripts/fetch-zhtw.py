@@ -39,7 +39,12 @@ import cas_session as cs  # noqa: E402
 
 BASE = "https://zhtw.njust.edu.cn"
 SERVICE = "http://zhtw.njust.edu.cn/"
-CACHE = os.path.expanduser("~/.config/njust/zhtw-menu.json")
+CACHE = os.path.expanduser(
+    os.environ.get("NJUST_ZHTW_CACHE") or "~/.config/njust/zhtw-menu.json"
+)
+REFRESH_SCRIPT = os.environ.get("NJUST_ZHTW_REFRESH_SCRIPT") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "refresh-zhtw-menu.py"
+)
 
 # 学号 / 身份证 / 手机号一律不打印，只留公开的联系人姓名
 PRIVATE_KEYS = {"sjh", "sfzh", "lxfs", "qq"}
@@ -55,9 +60,12 @@ class NetworkDown(Exception):
 
 def load_modules():
     if not os.path.exists(CACHE):
-        raise SystemExit("缺少 %s\n先运行 scripts/capture-zhtw.sh 抓一次模块令牌" % CACHE)
-    with open(CACHE, encoding="utf-8") as f:
-        return json.load(f)
+        raise TokenFail("缺少 %s（尚未缓存智慧团委模块令牌）" % CACHE)
+    try:
+        with open(CACHE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        raise TokenFail("读取 %s 失败：%s" % (CACHE, e))
 
 
 def open_session():
@@ -243,11 +251,13 @@ def fmt_dt(s, with_year=False):
 
 def xuehao(info):
     """userId 形如 xs_123456789012_xxx，中间那段是学号。"""
-    uid = (info.get("userId") or "").strip()
+    uid = str(info.get("userId") or "").strip()
     parts = uid.split("_")
     if len(parts) >= 2 and parts[1].isdigit():
         return parts[1]
-    raise TokenFail("缓存里没有学号（userId=%r），请重跑 capture-zhtw.sh" % uid)
+    if uid.isdigit():
+        return uid
+    raise TokenFail("缓存里没有学号（userId=%r），请刷新智慧团委模块令牌" % uid)
 
 
 def activity_row(a):
@@ -369,9 +379,11 @@ def main():
             raise TokenFail("缓存里没有 %s 的令牌" % key)
         return me
 
-    try:
+    import subprocess
+
+    def _run_once():
         info = load_modules()
-        mods = info["modules"]
+        mods = info.get("modules") or {}
         op = open_session()
         result = None
 
@@ -442,19 +454,44 @@ def main():
             with open(out, "w", encoding="utf-8") as f:
                 json.dump(result, f, ensure_ascii=False, indent=1, default=str)
             print("已写入 %s（%d 条）" % (out, result.get("count", 0)))
-        return 0
 
-    except TokenFail as e:
-        sys.stderr.write("%s\n" % e)
-        sys.stderr.write("处理：运行 scripts/capture-zhtw.sh 重抓模块令牌\n")
-        return 2
-    except NetworkDown as e:
-        sys.stderr.write("%s\n" % e)
-        sys.stderr.write("判定为网络故障（不是认证问题），稍后重试即可\n")
-        return 5
-    except RuntimeError as e:
-        sys.stderr.write("%s\n" % e)
-        return 3
+    attempted_refresh = False
+    for attempt in (1, 2):
+        try:
+            _run_once()
+            return 0
+        except TokenFail as e:
+            if attempt == 1 and os.path.exists(REFRESH_SCRIPT):
+                attempted_refresh = True
+                sys.stderr.write("智慧团委模块令牌异常（%s），尝试纯 HTTP 自动刷新…\n" % e)
+                ref_cmd = [sys.executable, REFRESH_SCRIPT, "--cache", CACHE]
+                try:
+                    rr = subprocess.run(ref_cmd, capture_output=True, text=True, timeout=60)
+                except Exception as re_err:
+                    sys.stderr.write("纯 HTTP 刷新执行失败：%s\n" % re_err)
+                    rr = None
+                if rr is not None and rr.returncode == 0:
+                    if rr.stdout.strip():
+                        sys.stderr.write("%s\n" % rr.stdout.strip())
+                    continue
+                if rr is not None:
+                    detail = (rr.stderr or rr.stdout or "").strip()
+                    if detail:
+                        sys.stderr.write("%s\n" % detail)
+            sys.stderr.write("%s\n" % e)
+            if attempted_refresh:
+                sys.stderr.write("处理：已尝试纯 HTTP 自动刷新仍失败，可运行 scripts/capture-zhtw.sh 兜底\n")
+            else:
+                sys.stderr.write("处理：运行 scripts/refresh-zhtw-menu.py（或 scripts/capture-zhtw.sh 兜底）重抓模块令牌\n")
+            return 2
+        except NetworkDown as e:
+            sys.stderr.write("%s\n" % e)
+            sys.stderr.write("判定为网络故障（不是认证问题），稍后重试即可\n")
+            return 5
+        except RuntimeError as e:
+            sys.stderr.write("%s\n" % e)
+            return 3
+    return 2
 
 
 if __name__ == "__main__":

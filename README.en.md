@@ -163,9 +163,9 @@ Then tell your AI "set up NJUST timetable sync" and it follows `SKILL.md`; or ru
 | `jw_clubs` | Youth League: all student clubs / my clubs, filter by category or keyword |
 | `jw_activities` | Youth League: volunteer activities by status (recruiting / ongoing / ended) |
 | `jw_volunteer_hours` | Youth League: my volunteer hours, per activity and total |
-| `jw_zhtw_capture` | Capture the Youth League module tokens — run once on a new machine |
+| `jw_zhtw_capture` | Refresh the Youth League module tokens over plain HTTP (`/zhtw/ctx`, no browser; queries also self-refresh on stale tokens) |
 | `jw_open_app` | Open any campus app in ego lite, reusing the logged-in SSO |
-| `jw_repair_sso` | Revive the student-affairs SSO: rebuild CASTGC from password, inject into browser |
+| `jw_repair_sso` | Revive student-affairs access over plain HTTP (rebuild CASTGC + re-mint gateway token); browser only as a last resort |
 | `jw_status` | **Read-only, zero-network** local self-check: credential/cache file permissions, latest log `RESULT=`, silent browser-fallback detection; with `probe: true` it also runs `doctor.sh --json` |
 
 Every tool carries MCP `annotations`; failures return structured errors (`auth_failed` / `maintenance` / `network_error` …). Parameters and the error format are in [`mcp/README.md`](mcp/README.md).

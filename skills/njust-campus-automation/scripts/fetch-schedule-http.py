@@ -35,7 +35,8 @@ DEFAULT_CACHE = os.path.expanduser("~/.config/njust/auth-cache.json")
 DEFAULT_SPACE = cfg.get_ego_space()
 MAX_WEEK = cfg.get_max_week()
 BROWSER_ONLY_HEADERS = {"referer", "origin", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform"}
-AUTH_FAIL_HTTP = {401, 403}
+# 302 = 网关把失效 token 踢到统一错误页，按认证失效处理（走自愈）
+AUTH_FAIL_HTTP = {301, 302, 303, 307, 401, 403}
 
 MAINT_PAT = cfg.MAINT_PAT
 AuthFail = cfg.AuthFail
@@ -90,9 +91,8 @@ def build_headers(cache):
 def post(url, headers, body, timeout=25):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    ctx = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+        with cfg.no_redirect_opener().open(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         if e.code in AUTH_FAIL_HTTP:
@@ -188,13 +188,23 @@ def fetch_all(cache, weeks, quiet=False):
 
 
 def do_recapture(space, cache_path):
+    # ① 纯 HTTP 自愈优先（不启动浏览器）
+    sys.stderr.write("尝试纯 HTTP 重铸学工令牌…\n")
+    rc = cfg.mint_xg_http(copy_default_to=cache_path, default_name="auth-cache.json")
+    if rc == 0:
+        return os.path.exists(cache_path)
+    if rc == 4:
+        raise ServiceDown("学工网关/CAS 异常（mint-xg-token 返回 4）")
+    if cfg.no_browser():
+        sys.stderr.write("纯 HTTP 重铸失败（exit=%s），NJUST_NO_BROWSER=1，不回退浏览器\n" % rc)
+        return False
+    # ② 浏览器兜底
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture-auth.sh")
     if not os.path.exists(script):
         return False
-    sys.stderr.write("尝试重新捕获认证头（需要浏览器标签页处于登录态）…\n")
+    sys.stderr.write("纯 HTTP 重铸失败（exit=%s），回退浏览器捕获…\n" % rc)
     try:
-        # 网络不稳时 capture-auth.sh 会一直等页面加载，必须给它上限，
-        # 否则整条日更链路卡死在这里（2026-12-02 00:00 差点就是这个结局）。
+        # 网络不稳时 capture-auth.sh 会一直等页面加载，必须给它上限（2026-12-02 教训）。
         r = subprocess.run([script, space, cache_path], capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         sys.stderr.write("重新捕获超时（120s），放弃本次重捕\n")

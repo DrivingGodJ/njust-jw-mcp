@@ -8,6 +8,8 @@
 # 只有在改密码 / 权限调整 / 换了账号之后才需要重跑。
 #
 # 用法: scripts/capture-zhtw.sh [任务空间名]
+#      首选 scripts/refresh-zhtw-menu.py（纯 HTTP，无需浏览器）；
+#      本脚本仅在 /zhtw/ctx 改版或需要浏览器兜底时使用。
 #      默认「南理工课表同步」（需该空间里已登录校园门户）
 # 依赖: ego lite 运行中 + 已登录「智慧团委」
 

@@ -205,7 +205,28 @@ repair_sso() {
       return 5
     fi
   fi
-  log "--- repair-sso.sh ---"
+  # ① 纯 HTTP 自愈（首选，不启动浏览器）：mint-xg-token.py 会在 CASTGC 失效时
+  #    自带 auto-login.py cas 重建，并同时刷新 auth-cache.json / exam-template.json。
+  local mint_out mint_rc
+  mint_out="$("$PY" "$SKILL_DIR/scripts/mint-xg-token.py" --json 2>&1)"
+  mint_rc=$?
+  if [ "$mint_rc" -eq 0 ]; then
+    log "[ok] 纯 HTTP 自愈成功（已刷新 CAS 与学工令牌，未启动浏览器）。"
+    REPAIRED=1
+    return 0
+  fi
+  if [ "$mint_rc" -eq 4 ]; then
+    log "[maintenance] 学工网关/CAS 异常，纯 HTTP 自愈中止。"
+    return 4
+  fi
+  log "纯 HTTP 自愈失败（exit=${mint_rc}）。"
+
+  # ② 浏览器兜底：仅在允许且 ego-browser 可用时才启动
+  if ! njust_browser_allowed; then
+    log "[fail] 纯 HTTP 自愈失败，且浏览器兜底未启用（NJUST_NO_BROWSER=1 或无 ego-browser），不启动浏览器。"
+    return 3
+  fi
+  log "--- repair-sso.sh（浏览器兜底） ---"
   local out rc
   if ! ensure_ego; then
     log "[fail] ego lite 起不来，无法自愈。"
@@ -300,7 +321,7 @@ while :; do
   log "--- sync-week.sh 输出（第 $attempt 次） ---"
   # 第 1 轮禁止浏览器兜底：逼出 token 过期，交给 repair_sso 一并修复。
   # 第 2 轮（自愈已跑过）才允许回退浏览器，作为最后兜底。
-  if [ "$attempt" -ge 2 ]; then export NJUST_ALLOW_BROWSER_FALLBACK=1; fi
+  if [ "$attempt" -ge 2 ] && njust_browser_allowed; then export NJUST_ALLOW_BROWSER_FALLBACK=1; fi
   sync_out="$("$SKILL_DIR/scripts/sync-week.sh" 2>&1)"
   sync_rc=$?
   printf '%s\n' "$sync_out" | while IFS= read -r line; do log "  $line"; done

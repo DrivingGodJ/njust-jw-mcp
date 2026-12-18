@@ -478,3 +478,59 @@ test('SIGTERM 干净退出', async () => {
   assert.ok(code === 0 || signal === null, `code=${code} signal=${signal}`);
   assert.equal(code, 0);
 });
+
+// ───────── 纯 HTTP 优先（不依赖浏览器）─────────
+function makeHttpFirstScripts(tag) {
+  const dir = fs.mkdtempSync(path.join(sandbox, `${tag}-`));
+  const marker = path.join(dir, 'browser-called');
+  write(path.join(dir, 'auto-login.py'), 'exit ${MOCK_LOGIN_EXIT:-0}\n');
+  write(path.join(dir, 'njust_config.py'), 'exit ${MOCK_PROBE_EXIT:-0}\n');
+  write(path.join(dir, 'mint-xg-token.py'), 'echo \'{"ok": true}\'; exit ${MOCK_MINT_EXIT:-0}\n');
+  write(path.join(dir, 'refresh-zhtw-menu.py'), 'echo "已刷新 3 个模块"; exit ${MOCK_ZHTW_EXIT:-0}\n');
+  write(path.join(dir, 'repair-sso.sh'), `#!/bin/zsh\ntouch "${marker}"\n`);
+  write(path.join(dir, 'capture-zhtw.sh'), `#!/bin/zsh\ntouch "${marker}"\n`);
+  return { dir, marker };
+}
+
+test('jw_zhtw_capture / jw_repair_sso 优先纯 HTTP，成功时绝不调用浏览器脚本', async () => {
+  const { dir, marker } = makeHttpFirstScripts('httpfirst');
+  const c = new Client({ NJUST_JW_SCRIPTS: dir });
+  try {
+    const z = JSON.parse(textOf(await c.call('jw_zhtw_capture', {})));
+    assert.equal(z.ok, true);
+    assert.equal(z.method, 'http');
+    const r = JSON.parse(textOf(await c.call('jw_repair_sso', {})));
+    assert.equal(r.ok, true);
+    assert.equal(r.method, 'http');
+    assert.equal(fs.existsSync(marker), false, '不应调用 repair-sso.sh / capture-zhtw.sh');
+  } finally { await c.close(); }
+});
+
+test('jw_repair_sso 维护/网络先于自愈返回，NJUST_NO_BROWSER=1 时纯 HTTP 失败不回退浏览器', async () => {
+  const { dir, marker } = makeHttpFirstScripts('nobrowser');
+  let c = new Client({ NJUST_JW_SCRIPTS: dir, MOCK_PROBE_EXIT: '4' });
+  try {
+    const m = JSON.parse(textOf(await c.call('jw_repair_sso', {})));
+    assert.equal(m.ok, false);
+    assert.equal(m.kind, 'maintenance');
+  } finally { await c.close(); }
+
+  c = new Client({ NJUST_JW_SCRIPTS: dir, MOCK_MINT_EXIT: '3', NJUST_NO_BROWSER: '1' });
+  try {
+    const e = errOf(await c.call('jw_repair_sso', {}));
+    assert.equal(e.kind, 'script_error');
+  } finally { await c.close(); }
+
+  c = new Client({ NJUST_JW_SCRIPTS: dir, MOCK_ZHTW_EXIT: '3', NJUST_NO_BROWSER: '1' });
+  try {
+    const e = errOf(await c.call('jw_zhtw_capture', {}));
+    assert.equal(e.kind, 'script_error');
+  } finally { await c.close(); }
+
+  c = new Client({ NJUST_JW_SCRIPTS: dir, MOCK_LOGIN_EXIT: '2', NJUST_NO_BROWSER: '1' });
+  try {
+    const e = errOf(await c.call('jw_refresh_login', {}));
+    assert.equal(e.kind, 'auth_failed');
+  } finally { await c.close(); }
+  assert.equal(fs.existsSync(marker), false, '禁用浏览器时不得调用浏览器脚本');
+});

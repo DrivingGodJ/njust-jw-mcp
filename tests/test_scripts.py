@@ -831,6 +831,206 @@ elif cmd == "delete":
                 os.environ.update(old_env)
 
 
+def _start_mock_xg_gateway():
+    """本地假的 CAS + 学工网关（三步握手），返回 (server, base_url)。"""
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/authserver/login"):
+                self.send_response(302)
+                self.send_header("Location", "https://xg.njust.edu.cn/sso?ticket=ST-mock-1")
+                self.end_headers()
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n:
+                self.rfile.read(n)
+            if self.path.startswith("/gw/cas/login"):
+                resp = {"code": "0", "data": {"token": "tok-mock"}}
+            elif self.path == "/gw/user/checkUserAndGetUserLevel":
+                resp = {"code": "0", "data": {"loginLevels": [
+                    {"levelNo": "XS", "units": [{"unitNo": "U1", "unitType": "STU"}]}]}}
+            elif self.path == "/gw/user/enterHall":
+                resp = {"code": "0"}
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = json.dumps(resp).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, "http://127.0.0.1:%d" % srv.server_address[1]
+
+
+def _mock_env(tmp, base):
+    env = os.environ.copy()
+    env["HOME"] = tmp
+    env["NJUST_CFG_DIR"] = os.path.join(tmp, ".config", "njust")
+    env["NJUST_CAS_LOGIN_URL"] = base + "/authserver/login"
+    env["NJUST_XG_GW_BASE"] = base + "/gw"
+    env["NJUST_CONFIG_FILE"] = os.path.join(tmp, "none.json")
+    return env
+
+
+def _write_cas_jar(cfgdir):
+    os.makedirs(cfgdir, exist_ok=True)
+    with open(os.path.join(cfgdir, "cas-jar.txt"), "w", encoding="utf-8") as f:
+        f.write("# Netscape HTTP Cookie File\n")
+        f.write("127.0.0.1\tFALSE\t/\tFALSE\t2147483647\tCASTGC\tCASTGC-mock\n")
+
+
+class TestPureHttpSelfHeal(unittest.TestCase):
+    def _load_refresh(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "refresh_zhtw", os.path.join(SCRIPTS_DIR, "refresh-zhtw-menu.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_zhtw_modules_from_ctx(self):
+        import base64
+        mod = self._load_refresh()
+        ctx = {"anonymous": False, "menus": [
+            {"type": "PC", "id": "u-1", "moduleEntityName": "zhtw.zyz-hdzx"},
+            {"type": "PC", "id": "u-2", "moduleEntityName": "st-stck"},
+            {"type": "M", "id": "u-3", "moduleEntityName": "zhtw.mobile-x"},
+            {"type": "PC", "id": "u-4"},
+            {"type": "PC", "moduleEntityName": "zhtw.no-id"},
+        ]}
+        mods = mod.modules_from_ctx(ctx)
+        self.assertEqual(set(mods), {"zyz-hdzx", "st-stck"})
+        self.assertEqual(mods["zyz-hdzx"], base64.b64encode(b"u-1").decode())
+        with self.assertRaises(Exception):
+            mod.modules_from_ctx({"anonymous": True, "menus": ctx["menus"]})
+        with self.assertRaises(ValueError):
+            mod.modules_from_ctx({"anonymous": False, "menus": []})
+        enc = base64.b64encode(json.dumps(ctx).encode()).decode().rstrip("=")
+        self.assertEqual(mod.decode_ctx_data(enc)["anonymous"], False)
+
+    def test_zhtw_refresh_end_to_end_and_guard(self):
+        import base64
+        state = {"menus": []}
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                if n:
+                    self.rfile.read(n)
+                ctx = {"id": "xs_000000000000_x", "name": "T", "anonymous": False,
+                       "menus": state["menus"]}
+                data = base64.b64encode(json.dumps(ctx).encode()).decode().rstrip("=")
+                raw = json.dumps({"code": 0, "data": data}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = os.path.join(tmp, "zhtw-menu.json")
+                env = os.environ.copy()
+                env["NJUST_ZHTW_CTX_URL"] = "http://127.0.0.1:%d/zhtw/ctx" % srv.server_address[1]
+                env["NJUST_ZHTW_SKIP_CAS"] = "1"
+                script = os.path.join(SCRIPTS_DIR, "refresh-zhtw-menu.py")
+
+                def run(*extra):
+                    return subprocess.run([sys.executable, script, "--cache", cache] + list(extra),
+                                          capture_output=True, text=True, env=env, timeout=20)
+
+                state["menus"] = [{"type": "PC", "id": "u%d" % i, "moduleEntityName": "zhtw.m%d" % i}
+                                  for i in range(10)]
+                r = run("--dry-run")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertFalse(os.path.exists(cache))
+                r = run()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(stat.S_IMODE(os.stat(cache).st_mode), 0o600)
+                with open(cache, encoding="utf-8") as f:
+                    d = json.load(f)
+                self.assertEqual(len(d["modules"]), 10)
+                self.assertEqual(d["userId"], "xs_000000000000_x")
+                # 防覆盖：新结果 <80% 或为空 -> rc 3，旧缓存完好
+                state["menus"] = state["menus"][:5]
+                self.assertEqual(run().returncode, 3)
+                state["menus"] = [{"type": "M", "id": "z", "moduleEntityName": "zhtw.only-mobile"}]
+                self.assertEqual(run().returncode, 3)
+                with open(cache, encoding="utf-8") as f:
+                    self.assertEqual(len(json.load(f)["modules"]), 10)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_fetch_zhtw_invokes_refresh_once_on_missing_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = os.path.join(tmp, "calls")
+            stub = os.path.join(tmp, "stub.py")
+            with open(stub, "w", encoding="utf-8") as f:
+                f.write("import sys\nopen(%r,'a').write('x')\nsys.exit(1)\n" % marker)
+            env = os.environ.copy()
+            env["NJUST_ZHTW_CACHE"] = os.path.join(tmp, "missing.json")
+            env["NJUST_ZHTW_REFRESH_SCRIPT"] = stub
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS_DIR, "fetch-zhtw.py"), "hours"],
+                               capture_output=True, text=True, env=env, timeout=20)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertEqual(open(marker).read(), "x")  # 只调用一次
+            self.assertIn("已尝试纯 HTTP 自动刷新", r.stderr)
+
+    def test_mint_xg_token_cold_start_and_shell_helper(self):
+        srv, base = _start_mock_xg_gateway()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                env = _mock_env(tmp, base)
+                cfgdir = env["NJUST_CFG_DIR"]
+                _write_cas_jar(cfgdir)
+                with open(os.path.join(cfgdir, "credential.json"), "w", encoding="utf-8") as f:
+                    json.dump({"studentNo": "000011112222", "password": "x"}, f)
+                r = subprocess.run([sys.executable, os.path.join(SCRIPTS_DIR, "mint-xg-token.py"), "--json"],
+                                   capture_output=True, text=True, env=env, timeout=20)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                self.assertNotIn("000011112222", r.stdout + r.stderr)
+                self.assertEqual(json.loads(r.stdout)["base"], "default-cold-start")
+                for name in ("auth-cache.json", "exam-template.json"):
+                    p = os.path.join(cfgdir, name)
+                    self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o600, name)
+                    with open(p, encoding="utf-8") as f:
+                        d = json.load(f)
+                    self.assertEqual(d["headers"]["H-Zove-Token"], "tok-mock")
+                    self.assertEqual(json.loads(d["postData"])["studentNo"], "000011112222")
+
+                # shell 助手：纯 HTTP 铸 token 并复制到自定义输出，且 NJUST_NO_BROWSER=1 时不允许浏览器
+                out = os.path.join(tmp, "custom-out.json")
+                env["NJUST_NO_BROWSER"] = "1"
+                env["EGO_BROWSER_BIN"] = "/nonexistent"
+                cmd = ('source "%s/_common.sh" && njust_mint_http auth-cache.json "%s" && echo MINT_OK; '
+                       'njust_browser_allowed && echo BROWSER_ALLOWED || echo BROWSER_BLOCKED'
+                       % (SCRIPTS_DIR, out))
+                r2 = subprocess.run(["/bin/zsh", "-c", cmd], capture_output=True, text=True, env=env, timeout=30)
+                self.assertIn("MINT_OK", r2.stdout, r2.stderr)
+                self.assertIn("BROWSER_BLOCKED", r2.stdout)
+                self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 class TestPublicRepoHygiene(unittest.TestCase):
     def test_no_pii_or_secrets_in_repo_files(self):
         r = subprocess.run(

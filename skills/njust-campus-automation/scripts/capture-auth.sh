@@ -16,11 +16,6 @@ source "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 SPACE="${1:-南理工课程表}"
 OUT="$(njust_abs_path "${2:-$HOME/.config/njust/auth-cache.json}")"
 
-if [ ! -x "$EGO" ]; then
-  echo "找不到 ego-browser：${EGO}（可设 EGO_BROWSER_BIN 覆盖）" >&2
-  exit 1
-fi
-
 SCRIPT_DIR="$NJUST_SCRIPTS_DIR"
 mkdir -p "$(dirname "$OUT")"
 chmod 700 "$(dirname "$OUT")" 2>/dev/null || true
@@ -29,6 +24,28 @@ TMP="$(mktemp /tmp/njust-cap-XXXXXX.js)"
 trap 'rm -f "$TMP"' EXIT
 
 json_str() { njust_json_str; }
+
+# 纯 HTTP 优先（无需浏览器）：成功即结束；维护返回 4；网络返回 5
+if ! njust_probe_xg >/dev/null 2>&1; then
+  xg_rc=$?
+  [ "$xg_rc" -eq 4 ] && { echo "学工网关处于维护/503 状态，跳过捕获" >&2; exit 4; }
+  [ "$xg_rc" -eq 5 ] && { echo "学工网关网络故障，跳过捕获" >&2; exit 5; }
+fi
+mint_rc=0
+njust_mint_http auth-cache.json "$OUT" || mint_rc=$?
+if [ "$mint_rc" -eq 0 ]; then
+  echo "已写入: $OUT"
+  exit 0
+fi
+if [ "$mint_rc" -eq 4 ]; then
+  echo "学工网关/CAS 异常，HTTP 铸 token 失败" >&2
+  exit 4
+fi
+if ! njust_browser_allowed; then
+  echo "纯 HTTP 铸 token 失败（exit=$mint_rc），且浏览器兜底未启用/不可用" >&2
+  exit 1
+fi
+echo "纯 HTTP 铸 token 失败（exit=$mint_rc），回退浏览器捕获…" >&2
 
 # ego-browser 的退出码不可靠（JS 内报错也返回 0），改用「文件是否刷新」判断成败
 BEFORE=0
