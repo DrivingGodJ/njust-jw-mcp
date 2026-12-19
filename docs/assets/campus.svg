@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-labelledby="title desc">
+  <title id="title">NJUST MCP</title>
+  <desc id="desc">Campus at dusk. A paper plane crosses the sky as lights come on in the classrooms. The icons represent chat, a timetable, a clock and notes.</desc>
+  <style>
+    @keyframes drift { from { transform:translateX(-12px) } to { transform:translateX(14px) } }
+    @keyframes glide { 50% { transform:translate(6px,-5px) } }
+    @keyframes blink { 0%,100% { opacity:.32 } 50% { opacity:1 } }
+    @keyframes lights { 0%,15%,100% { opacity:.06 } 35%,80% { opacity:1 } }
+    .clouds { animation:drift 14s ease-in-out infinite alternate }
+    .plane { animation:glide 5s ease-in-out infinite }
+    .stars { animation:blink 5s ease-in-out infinite }
+    .lit { animation:lights 12s ease-in-out infinite }
+    .late { animation-delay:-6s }
+    @media (prefers-reduced-motion:reduce) { .clouds,.plane,.stars,.lit { animation:none } }
+  </style>
+  <defs>
+    <radialGradient id="sky" cx="81%" cy="82%" r="102%" gradientTransform="translate(0 -1.37) scale(1 2.67)">
+      <stop stop-color="#ffce8b"/><stop offset=".17" stop-color="#f69685"/>
+      <stop offset=".37" stop-color="#885e9c"/><stop offset=".63" stop-color="#403d82"/>
+      <stop offset="1" stop-color="#191f50"/>
+    </radialGradient>
+    <linearGradient id="shade" x2="0" y2="1">
+      <stop stop-color="#382f63"/><stop offset="1" stop-color="#1e2149"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1200" height="340" rx="22"/></clipPath>
+    <path id="star" d="M0-9 Q1-1 7 0 Q1 1 0 9 Q-1 1-7 0 Q-1-1 0-9" fill="#ffefc1"/>
+    <g id="tree">
+      <path fill="currentColor" d="M0 0Q-22 2-18-23Q-14-53 0-69Q12-60 18-25Q22-2 0 0"/>
+      <path fill="#191c43" d="M-2 15L0-48L2-18L12-30L2-12L3 15"/>
+    </g>
+    <pattern id="windows" width="33" height="27" patternUnits="userSpaceOnUse">
+      <path fill="#171c46" d="M0 0h23v17H0z"/>
+      <path fill="#ffc782" d="M1 1h6v12H1zm8 0h5v12H9zm7 0h6v12h-6z"/>
+      <path fill="#fff0ad" d="M1 1h21v3H1z"/>
+    </pattern>
+    <g id="wing">
+      <path fill="url(#shade)" d="M0 204H225V316H0z"/>
+      <path fill="#241d49" d="M-8 201h241v7H-8zM0 235h225v4H0zm0 27h225v4H0z"/>
+      <path fill="#ffb18c" d="M-8 199h241v2H-8z"/>
+      <path fill="url(#windows)" d="M0 216h223v71H0z"/>
+      <path fill="#302c5c" d="M0 216h23v17H0zm99 27h23v17H99zm66-27h23v17h-23zm33 54h23v17h-23z"/>
+      <path class="lit" fill="url(#windows)" d="M0 216h23v17H0zm99 27h23v17H99zm66-27h23v17h-23z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="340" fill="url(#sky)"/>
+    <g fill="#fff3cb">
+      <circle cx="1000" cy="174" r="120" opacity=".07"/>
+      <circle cx="1000" cy="174" r="91" opacity=".12"/>
+      <circle cx="1000" cy="174" r="69" fill="#ffdf9c"/>
+      <circle cx="1000" cy="174" r="66"/>
+    </g>
+    <g class="clouds" fill="#ffd4ac">
+      <path opacity=".55" d="M977 149h71q15-7 27-5q23-18 59-1q18-3 34 6h58v3H977zM935 171h87v3h-87z"/>
+      <path opacity=".27" d="M585 177h92q19-11 34-8q20-15 45 0q30-3 40 8h44v3H585zM669 190h82v2h-82zM1076 118h98v2h-98z"/>
+    </g>
+    <g fill="#fce6c9">
+      <circle cx="64" cy="57" r="2"/><circle cx="281" cy="77" r="1.6"/><circle cx="538" cy="40" r="1.7"/>
+      <circle cx="138" cy="259" r="1.5"/><circle cx="584" cy="213" r="2"/><circle cx="786" cy="61" r="1.6"/>
+      <circle cx="1103" cy="27" r="1.6"/><circle cx="945" cy="69" r="2.3"/><circle cx="390" cy="47" r="2"/>
+      <use xlink:href="#star" x="162" y="76"/><use xlink:href="#star" x="606" y="86"/>
+      <g class="stars">
+        <use xlink:href="#star" x="463" y="69"/><use xlink:href="#star" x="1157" y="69"/>
+        <use xlink:href="#star" x="742" y="136"/><use xlink:href="#star" x="520" y="232"/>
+        <use xlink:href="#star" x="857" y="33"/><use xlink:href="#star" x="53" y="208"/>
+      </g>
+    </g>
+    <!-- Flight across the skyline -->
+    <path d="M528 190C634 186 708 93 654 99S605 186 720 90" stroke="#ffe6bb" stroke-width="2.5" stroke-dasharray="3 9" stroke-linecap="round" fill="none"/>
+    <g class="plane">
+      <path fill="#f9ad89" d="M714 79l10 28 37-66z"/>
+      <path fill="#fff4d1" d="M688 71l73-30-47 38zm73-30-37 66 2-23z"/>
+      <path fill="#ffd196" d="M721 83l40-42-15 54z"/>
+    </g>
+    <!-- Distant hills and the teaching building -->
+    <path fill="#945c86" d="M422 291l143-47 62-11 58-21 31 2 103-35 54 9 72 34 44-13 87-31 22 5 74-23 47 5v175H422z"/>
+    <path fill="#55467d" d="M0 277l60-16 111 37 76-5 36-16 71 3 157-33 43 3 71-28 41 8 127-38 178 69 74-36 51-9 92-28 31 4v148H0z"/>
+    <use xlink:href="#wing" x="594"/>
+    <use xlink:href="#wing" transform="translate(1155 0) scale(-1 1)"/>
+    <path fill="#392955" d="M790 188h169v115H790zM829 127h91v75h-91z"/>
+    <path fill="#221f49" d="M812 187h125v120H812zM822 122h105v9H822z"/>
+    <path fill="#ffbf91" d="M823 120h103v2H823zm-42 66h187v3H781z"/>
+    <path fill="#27214b" d="M813 120q35-6 61-26 27 20 62 26zM873 99V73h3v26z"/>
+    <path fill="#ffb282" d="M876 73q8-4 16 0t17-1v15q-8 5-17 1t-16 0z"/>
+    <circle cx="874.5" cy="158" r="21" fill="#ffeab0" stroke="#241e49" stroke-width="5"/>
+    <path d="M874.5 145v13l10 5" fill="none" stroke="#41335b" stroke-linecap="round" stroke-width="3.5"/>
+    <path fill="#171a40" d="M779 189h191v7H779zM804 203h141v6H804z"/>
+    <path fill="#f7a47c" d="M816 211h117v70H816z"/>
+    <path fill="#ffe4a5" d="M816 211h117v21H816z"/>
+    <path fill="#352952" d="M810 206h10v83h-10zm24 0h9v83h-9zm24 0h9v83h-9zm24 0h9v83h-9zm24 0h9v83h-9zm24 0h9v83h-9z"/>
+    <path fill="#1c1c45" d="M810 242h129v8H810zm0 37h129v6H810zm-10 7h149v5H800zm-10 6h169v5H790z"/>
+    <path class="lit late" fill="#ffe5af" d="M843 251h15v28h-15zm48 0h15v28h-15z"/>
+    <!-- Tree line -->
+    <g color="#292354">
+      <use xlink:href="#tree" transform="translate(594 287) scale(1.5)"/><use xlink:href="#tree" x="640" y="279"/>
+      <use xlink:href="#tree" x="721" y="291"/><use xlink:href="#tree" x="978" y="281"/>
+      <use xlink:href="#tree" transform="translate(1106 280) scale(1.32)"/>
+    </g>
+    <path fill="#191c43" d="M0 263q126 44 241 27t196-8q79-28 174-11t194 27h141q119-25 254-41v83H0z"/>
+    <g color="#191c43">
+      <use xlink:href="#tree" transform="translate(534 284) scale(.8)"/><use xlink:href="#tree" transform="translate(566 286) scale(1.12)"/>
+      <use xlink:href="#tree" transform="translate(675 288) scale(1.18)"/><use xlink:href="#tree" x="764" y="300"/>
+      <use xlink:href="#tree" x="1007" y="293"/><use xlink:href="#tree" transform="translate(1069 286) scale(1.2)"/>
+      <use xlink:href="#tree" transform="translate(1145 286) scale(1.65)"/><use xlink:href="#tree" transform="translate(1198 288) scale(2.23)"/>
+    </g>
+    <path fill="#715482" d="M833 298h83l88 42H745z"/>
+    <path fill="#ffb58a" d="M841 298h67l16 9h-99zm-22 13h111l24 14H795zm-37 21h185l13 8H769z" opacity=".72"/>
+    <!-- Wordmark and tools -->
+    <text x="83" y="176" font-family="Arial, Helvetica, sans-serif" font-weight="900" font-size="82" letter-spacing="-3" fill="#fff6e0">NJUST<tspan dx="19" fill="#ffbf88">MCP</tspan></text>
+    <g fill="none" stroke="#ffe6bf" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M99 208h22q6 0 6 6v11q0 6-6 6h-14l-10 7v-7q-4 0-4-6v-11q0-6 6-6zm3 11h1m7 0h1m7 0h1"/>
+      <rect x="208" y="208" width="32" height="28" rx="4"/>
+      <path d="M215 204v8m18-8v8m-25 5h32m-24 8h1m7 0h1m7 0h1"/>
+      <circle cx="338" cy="221" r="16"/><path d="M338 211v10l7 4"/>
+      <path d="M438 205h28v22l-10 10h-18zm18 32v-10h10m-21-14h14m-14 7h10"/>
+      <path d="M149 221h36m78 0h36m78 0h36" opacity=".5" stroke-width="2"/>
+    </g>
+  </g>
+  <rect x="1" y="1" width="1198" height="338" rx="21" fill="none" stroke="#b8adff" stroke-opacity=".28" stroke-width="2"/>
+</svg>
