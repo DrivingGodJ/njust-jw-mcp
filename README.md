@@ -6,7 +6,7 @@
 
 ![NJUST MCP 校园暮色插画，纸飞机飞过亮灯的教学楼](docs/assets/campus.svg)
 
-[接入 MCP](docs/GUIDE.zh-CN.md#mcp) · [Mac 同步](docs/GUIDE.zh-CN.md#macos) · [16 个工具](docs/GUIDE.zh-CN.md#tools) · [排障](docs/GUIDE.zh-CN.md#help)
+[接入 MCP](docs/GUIDE.zh-CN.md#mcp) · [Mac 同步](docs/GUIDE.zh-CN.md#macos) · [18 个工具](docs/GUIDE.zh-CN.md#tools) · [排障](docs/GUIDE.zh-CN.md#help)
 
 ## 下课后，去哪儿自习？
 
@@ -20,6 +20,7 @@ AI 可以先用 `jw_schedule` 查第 8 周的课表，再用 `jw_classrooms` 查
 | 我高数考了多少分？下学期计划修多少学分？ | 按课程名查成绩，按学期查看培养方案和学分小计 |
 | 学校有哪些摄影相关的社团？ | 智慧团委里的社团，也能单独看自己加入的社团 |
 | 最近哪些志愿活动还在招人？我已经攒了多少小时？ | 招募中的活动、每次服务的时长和累计时长 |
+| 现在开放选课了吗？帮我搜一下江阴校区不冲突的通识课。 | 正选 / 预选轮次与通知（`jw_xk_rounds`），以及全校课程目录与个人课表冲突标注（`jw_course_search`） |
 
 ## 把课表和考试放进日历
 
@@ -33,6 +34,8 @@ AI 可以先用 `jw_schedule` 查第 8 周的课表，再用 `jw_classrooms` 查
 1. 准备自己的南理工统一身份认证账号。MCP 需要 Node.js 18+、Python 3 和 OpenSSL。
 2. 按[使用指南](docs/GUIDE.zh-CN.md)配置本机凭据，选用 MCP 查询、Mac 定时同步，或两者都用。
 3. 接入 MCP 后，先让 AI 调用 `jw_status` 做离线自检，再问「第 8 周我有哪些课？」
+
+> **只读边界**　本项目（含 `2.1.0` 新增的选课轮次查询 `jw_xk_rounds` 与全校课程检索 `jw_course_search`）仅提供查询与本机日历 / 备忘录同步：**不支持**并发抢课、不绕过验证码、不静默执行选课 / 退课或提交任何表单。
 
 > **隐私提醒**　凭据以明文保存在本机。查询结果会交给你选择的 AI 客户端，使用云端模型前请确认数据处理设置。
 

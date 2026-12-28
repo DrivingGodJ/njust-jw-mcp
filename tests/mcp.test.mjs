@@ -14,7 +14,8 @@ const SERVER = path.join(ROOT, 'mcp', 'index.mjs');
 const SHIM = path.join(ROOT, 'index.mjs');
 
 const EXPECTED_TOOLS = [
-  'jw_schedule', 'jw_grades', 'jw_exams', 'jw_profile', 'jw_modules', 'jw_plan', 'jw_classrooms', 'jw_page',
+  'jw_schedule', 'jw_grades', 'jw_exams', 'jw_profile', 'jw_modules', 'jw_plan', 'jw_classrooms',
+  'jw_xk_rounds', 'jw_course_search', 'jw_page',
   'jw_refresh_login', 'jw_clubs', 'jw_activities', 'jw_volunteer_hours', 'jw_zhtw_capture', 'jw_open_app',
   'jw_repair_sso', 'jw_status',
 ];
@@ -128,7 +129,7 @@ test('initialize 返回版本、能力与 skill 说明', async () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'mcp', 'package.json'), 'utf8'));
     assert.equal(r.result.serverInfo.name, 'njust-jw');
     assert.equal(r.result.serverInfo.version, pkg.version);
-    assert.equal(pkg.version, '2.0.0');
+    assert.equal(pkg.version, '2.1.0');
     assert.equal(r.result.protocolVersion, '2025-06-18');
     assert.ok(r.result.capabilities.tools);
     assert.match(r.result.instructions, /njust-campus-automation/);
@@ -157,13 +158,13 @@ test('ping 与 notifications 不报错', async () => {
   } finally { await c.close(); }
 });
 
-test('tools/list：16 个工具、annotations 与 schema 完整', async () => {
+test('tools/list：18 个工具、annotations 与 schema 完整', async () => {
   const c = new Client();
   try {
     const { result } = await c.request('tools/list');
     const names = result.tools.map((t) => t.name);
     assert.deepEqual([...names].sort(), [...EXPECTED_TOOLS].sort());
-    assert.equal(names.length, 16);
+    assert.equal(names.length, 18);
     for (const t of result.tools) {
       assert.equal(typeof t.description, 'string', t.name);
       assert.equal(t.inputSchema.type, 'object', t.name);
@@ -175,7 +176,7 @@ test('tools/list：16 个工具、annotations 与 schema 完整', async () => {
     }
     const by = Object.fromEntries(result.tools.map((t) => [t.name, t]));
     // 查询类只读；交互/重建类非只读；jw_status 只读
-    for (const n of ['jw_schedule', 'jw_grades', 'jw_exams', 'jw_profile', 'jw_modules', 'jw_plan', 'jw_classrooms', 'jw_clubs', 'jw_activities', 'jw_volunteer_hours', 'jw_status']) {
+    for (const n of ['jw_schedule', 'jw_grades', 'jw_exams', 'jw_profile', 'jw_modules', 'jw_plan', 'jw_classrooms', 'jw_xk_rounds', 'jw_course_search', 'jw_clubs', 'jw_activities', 'jw_volunteer_hours', 'jw_status']) {
       assert.equal(by[n].annotations.readOnlyHint, true, n);
     }
     for (const n of ['jw_refresh_login', 'jw_zhtw_capture', 'jw_open_app', 'jw_repair_sso', 'jw_page']) {
@@ -340,7 +341,7 @@ test('部署副本场景：mcp/index.mjs 复制到别处，靠旁边的 scripts 
     const s = JSON.parse(textOf(await c.call('jw_status', {})));
     assert.equal(s.scripts.ok, true);
     assert.equal(s.scripts.source, 'sibling:scripts');
-    assert.equal(s.server.version, '2.0.0'); // 旁边没有 package.json 时用兜底版本
+    assert.equal(s.server.version, '2.1.0'); // 旁边没有 package.json 时用兜底版本
   } finally { await c.close(); }
 });
 
@@ -388,7 +389,7 @@ test('jw_status：只读自检，不泄漏密钥内容，识别权限与最近 R
     assert.ok(!text.includes('SUPERSECRET'));
     assert.ok(!text.includes('SECRET-COOKIE'));
     const s = JSON.parse(text);
-    assert.equal(s.server.version, '2.0.0');
+    assert.equal(s.server.version, '2.1.0');
     assert.equal(s.scripts.dir, mockScripts);
     assert.equal(s.scripts.ok, true);
     assert.equal(s.python.path, '/bin/sh');
@@ -533,4 +534,115 @@ test('jw_repair_sso 维护/网络先于自愈返回，NJUST_NO_BROWSER=1 时纯 
     assert.equal(e.kind, 'auth_failed');
   } finally { await c.close(); }
   assert.equal(fs.existsSync(marker), false, '禁用浏览器时不得调用浏览器脚本');
+});
+
+test('jw_xk_rounds 与 jw_course_search：校验、参数透传与只读输出', async () => {
+  const dir = fs.mkdtempSync(path.join(sandbox, 'xk-'));
+  const argvLog = path.join(dir, 'argv.txt');
+  write(path.join(dir, 'auto-login.py'), 'exit 0\n');
+  write(
+    path.join(dir, 'fetch-jw-data.py'),
+    `out=""; prev=""; kind="$1"
+for a in "$@"; do [ "$prev" = "--out" ] && out="$a"; prev="$a"; done
+printf '%s\\n' "$@" > "${argvLog}"
+case "$kind" in
+  xk-rounds)
+    cat > "$out" <<'JSON'
+{"source":"jw","kind":"xk-rounds","fetchedAt":"t-xk","hasOpenRound":true,"count":2,"formalCount":1,"preselectCount":1,"formal":[{"semester":"2026-2027-2","category":"正选","stage":"第一阶段"}],"preselect":[{"semester":"2026-2027-2","category":"预选","jx0502id":"P1"}],"notices":["请按时选课"]}
+JSON
+    ;;
+  courses)
+    cat > "$out" <<'JSON'
+{"semester":"2026-2027-1","totalMatched":2,"count":2,"conflictChecked":true,"conflictCount":1,"fetchedAt":"t-c","items":[{"courseName":"通识甲","weekday":1,"weekdayLabel":"周一","slot":"0607","classPeriod":"06-07","teacherName":"张老师","classroom":"致真A101","weeks":[4,5],"weeksText":"(4-5周)","conflict":true,"conflictsWith":[{"courseName":"高数","classPeriod":"06-07","overlapWeeks":[4]}]},{"courseName":"通识乙","weekday":3,"weekdayLabel":"周三","slot":"080910","classPeriod":"08-10","teacherName":"李老师","classroom":"致新B202","weeks":[4,5],"weeksText":"(4-5周)","conflict":false,"conflictsWith":[]}]}
+JSON
+    ;;
+  *)
+    printf '{}' > "$out"
+    ;;
+esac
+`,
+  );
+
+  const c = new Client({ NJUST_JW_SCRIPTS: dir });
+  try {
+    // 1. jw_xk_rounds 正常调用
+    const xr = await c.call('jw_xk_rounds', {});
+    assert.equal(xr.result.isError, false);
+    const xk = JSON.parse(textOf(xr));
+    assert.equal(xk.hasOpenRound, true);
+    assert.equal(xk.count, 2);
+    assert.equal(xk.formalCount, 1);
+    assert.equal(xk.preselectCount, 1);
+    assert.deepEqual(xk.notices, ['请按时选课']);
+    assert.equal(xk.fetchedAt, 't-xk');
+    assert.equal(fs.readFileSync(argvLog, 'utf8').split('\n')[0], 'xk-rounds');
+
+    // 2. jw_course_search 入参校验
+    const badCases = [
+      {},
+      { course: '   ' },
+      { weekday: 1 },
+      { course: '高数', weekStart: 10, weekEnd: 5 },
+      { course: '高数', periodStart: 8, periodEnd: 6 },
+      { course: '高数', attribute: '8' },
+      { course: '高数', limit: 201 },
+    ];
+    for (const args of badCases) {
+      const r = await c.call('jw_course_search', args);
+      assert.equal(r.result.isError, true, JSON.stringify(args));
+      assert.equal(errOf(r).kind, 'invalid_argument', JSON.stringify(args));
+    }
+
+    // 3. 合法参数透传（默认包含 --check-conflicts）
+    const ok = await c.call('jw_course_search', {
+      semester: '2026-2027-1',
+      course: '通识',
+      teacher: '张',
+      classroom: '致真',
+      dept: '01',
+      studentDept: '02',
+      attribute: '9',
+      weekday: 1,
+      weekStart: 4,
+      weekEnd: 10,
+      periodStart: 6,
+      periodEnd: 8,
+      onlyNoConflict: true,
+      limit: 20,
+      format: 'text',
+    });
+    assert.equal(ok.result.isError, false);
+    const passed = fs.readFileSync(argvLog, 'utf8').trim().split('\n');
+    assert.equal(passed[0], 'courses');
+    for (const flag of [
+      '--semester', '2026-2027-1',
+      '--course', '通识',
+      '--teacher', '张',
+      '--classroom', '致真',
+      '--dept', '01',
+      '--student-dept', '02',
+      '--attr', '9',
+      '--weekday', '1',
+      '--week-start', '4',
+      '--week-end', '10',
+      '--period-start', '6',
+      '--period-end', '8',
+      '--limit', '20',
+      '--check-conflicts',
+      '--only-no-conflict',
+    ]) {
+      assert.ok(passed.includes(flag), `missing arg ${flag} in ${JSON.stringify(passed)}`);
+    }
+    const parsed = JSON.parse(textOf(ok));
+    assert.equal(parsed.conflictChecked, true);
+    assert.equal(parsed.conflictCount, 1);
+    assert.match(parsed.text, /\[冲突: 高数 06-07 4周\]/);
+    assert.match(parsed.text, /\[无冲突\]/);
+
+    // 4. checkConflicts: false 时不传 --check-conflicts
+    const noCheck = await c.call('jw_course_search', { course: '通识', checkConflicts: false });
+    assert.equal(noCheck.result.isError, false);
+    const passed2 = fs.readFileSync(argvLog, 'utf8').trim().split('\n');
+    assert.ok(!passed2.includes('--check-conflicts'));
+  } finally { await c.close(); }
 });

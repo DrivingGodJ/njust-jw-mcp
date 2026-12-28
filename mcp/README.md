@@ -1,10 +1,12 @@
 # njust-jw-mcp · MCP 服务器
 
-南京理工大学教务（bkjw）+ 智慧团委（zhtw）的 MCP 服务器。stdio 传输，Node.js ≥ 18，纯 HTTP 登录，不需要浏览器、不需要验证码。
+南京理工大学教务（bkjw）+ 智慧团委（zhtw）的 MCP 服务器（当前版本 `2.1.0`）。stdio 传输，Node.js ≥ 18，纯 HTTP 登录，不需要浏览器、不需要验证码。
 
 > **分工**：MCP 只做「查询 + 交互式操作」。课表/考试→日历、成绩/培养方案→备忘录 这类无人值守的 launchd 定时同步属于配套的 [`njust-campus-automation` skill](../skills/njust-campus-automation/)，**不会**出现在这里。首次配置、排障请用 skill 里的 `scripts/setup.sh` / `scripts/doctor.sh`。
+>
+> **只读边界**：选课辅助工具（`jw_xk_rounds`、`jw_course_search`）严格只读——**不做**并发抢课、**不绕过**验证码、**不静默**选课 / 退课或提交任何写操作。
 
-## 工具（16 个）
+## 工具（18 个）
 
 标注列：`R` 只读 · `W` 会改本地会话/浏览器状态（非破坏性）。所有工具都带 MCP `annotations`（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`）。
 
@@ -19,6 +21,8 @@
 | `jw_modules` | R | 当前账号可用的功能菜单与路径 | — |
 | `jw_plan` | R | 培养方案 / 执行计划，逐学期课程与学分 | `semester?`、`years?: 1..8`、`startYear?`、`detail?` |
 | `jw_classrooms` | R | 教室占用 / 某时段空闲教室 | `week: 1..30`（必填）、`semester?`、`campus?: 4y\|01`、`match?`、`weekday?: 1..7`、`slot?: 010203\|0405\|0607\|080910\|111213` |
+| `jw_xk_rounds` | R | 只读查询当前开放的正选 / 预选选课轮次与系统通知 | — |
+| `jw_course_search` | R | 只读检索全校课程开课目录，并自动与当前个人课表做时间冲突检查（至少需提供一个筛选条件） | `semester?`、`course?`、`teacher?`、`classroom?`、`dept?`、`studentDept?`、`attribute?: 1..6\|9`、`weekday?: 1..7`、`weekStart?: 1..30`、`weekEnd?: 1..30`、`periodStart?: 1..13`、`periodEnd?: 1..13`、`checkConflicts?`（默认 `true`）、`onlyNoConflict?`（默认 `false`）、`limit?`（1..200，默认 50）、`format?: json\|text` |
 | `jw_page` | | 通用站内页面抓取（返回标题/表格/链接/正文） | `path`（必填，必须以 `/njlgdx/` 开头）、`method?: GET\|POST`、`data?` |
 | `jw_refresh_login` | W | 重建登录态：密码→CAS→教务 session（约 3–4 秒），失败才回退浏览器 | `space?` |
 

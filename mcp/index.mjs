@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ANCHOR = 'auto-login.py';
-const FALLBACK_VERSION = '2.0.0';
+const FALLBACK_VERSION = '2.1.0';
 
 function readVersion() {
   for (const p of [path.join(HERE, 'package.json'), path.join(HERE, '..', 'package.json')]) {
@@ -315,6 +315,53 @@ function formatText(courses, weeks) {
   return lines.join('\n');
 }
 
+function formatWeeksCompact(weeks) {
+  if (!Array.isArray(weeks) || !weeks.length) return '';
+  if (weeks.length <= 6) return `${weeks.join(',')}周`;
+  return `${weeks[0]}-${weeks[weeks.length - 1]}周等${weeks.length}周`;
+}
+
+function formatCourseSearch(data) {
+  const items = data.items || [];
+  if (!items.length) return '（没有匹配的课程）';
+  const checked = !!data.conflictChecked;
+  const lines = [];
+  const header = [`学期 ${data.semester || ''}`.trim(), `匹配 ${data.totalMatched ?? items.length} 条（返回 ${data.count ?? items.length} 条）`];
+  if (checked) header.push(`冲突 ${data.conflictCount ?? 0} 条`);
+  else if (data.conflictCheckSkipped) header.push(`未做冲突检测：${data.conflictCheckSkipped}`);
+  lines.push(`（${header.filter(Boolean).join('，')}）`);
+
+  for (const item of items) {
+    const day = item.weekdayLabel || (item.weekday ? `周${WD[item.weekday - 1]}` : '');
+    const time = [day, item.classPeriod].filter(Boolean).join(' ');
+    const weekStr = item.weeksText || (item.weeks?.length ? `(${formatWeeksCompact(item.weeks)})` : '');
+    let conflictTag = '';
+    if (checked) {
+      if (item.conflict) {
+        const desc = (item.conflictsWith || [])
+          .map((c) => {
+            const wk = c.overlapWeeks?.length ? ` ${formatWeeksCompact(c.overlapWeeks)}` : '';
+            return `${c.courseName || '未知课程'}${c.classPeriod ? ` ${c.classPeriod}` : ''}${wk}`;
+          })
+          .join('；');
+        conflictTag = `[冲突: ${desc || '时间重叠'}]`;
+      } else {
+        conflictTag = '[无冲突]';
+      }
+    }
+    const parts = [
+      conflictTag,
+      item.courseName || '',
+      time,
+      weekStr,
+      item.teacherName || '',
+      item.classroom || '',
+    ].filter(Boolean);
+    lines.push(`- ${parts.join('  ')}`);
+  }
+  return lines.join('\n');
+}
+
 // ───────────────────────── 工具定义 ─────────────────────────
 
 const READ_REMOTE = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
@@ -418,6 +465,46 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: { title: '教室占用 / 空闲教室', ...READ_REMOTE },
+  },
+  {
+    name: 'jw_xk_rounds',
+    title: '选课轮次查询',
+    description:
+      '纯只读查询教务系统当前开放的正选与预选轮次（含时间范围与系统提示公告）。' +
+      '仅用于查看选课状态，不执行选课或退课。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { title: '选课轮次查询', ...READ_REMOTE },
+  },
+  {
+    name: 'jw_course_search',
+    title: '全校课程查询与冲突检测',
+    description:
+      '纯只读查询全校课程课表，并默认与当前个人课表做时间冲突检测（星期/节次/周次重叠）。' +
+      '至少需要提供 course / teacher / classroom / dept / studentDept / attribute 之一。' +
+      '仅作选课辅助查询，不执行选课或退课。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        semester: { type: 'string', pattern: SEMESTER_RE, description: '学年学期，如 "2027-2028-1"。省略则按当前学期查询。' },
+        course: { type: 'string', maxLength: 100, description: '课程名关键词。' },
+        teacher: { type: 'string', maxLength: 50, description: '教师姓名关键词（本地筛选）。' },
+        classroom: { type: 'string', maxLength: 50, description: '教室关键词（本地筛选）。' },
+        dept: { type: 'string', maxLength: 20, description: '开课院系代码（kkyx）。' },
+        studentDept: { type: 'string', maxLength: 20, description: '上课院系代码（skyx）。' },
+        attribute: { type: 'string', enum: ['1', '2', '3', '4', '5', '6', '9'], description: '课程属性代码（zzdKcSX）：1/2/3/4/5/6/9。' },
+        weekday: { type: 'integer', minimum: 1, maximum: 7, description: '星期几（1-7）。' },
+        weekStart: { type: 'integer', minimum: 1, maximum: 30, description: '起始周次（1-30）。' },
+        weekEnd: { type: 'integer', minimum: 1, maximum: 30, description: '结束周次（1-30）。' },
+        periodStart: { type: 'integer', minimum: 1, maximum: 13, description: '起始节次（1-13）。' },
+        periodEnd: { type: 'integer', minimum: 1, maximum: 13, description: '结束节次（1-13）。' },
+        checkConflicts: { type: 'boolean', description: '是否与当前个人课表做冲突检测，默认 true。' },
+        onlyNoConflict: { type: 'boolean', description: '是否仅返回无冲突课程，默认 false。' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: '返回条数上限（1-200），默认 50。' },
+        format: { type: 'string', enum: ['json', 'text'], description: '返回格式：json（默认）或 text（带冲突标记的列表）。' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { title: '全校课程查询与冲突检测', ...READ_REMOTE },
   },
   {
     name: 'jw_page',
@@ -636,6 +723,17 @@ function validateArgs(tool, args) {
   if (tool.name === 'jw_open_app') {
     if (args.screenshot !== undefined && !path.isAbsolute(args.screenshot)) errs.push('screenshot 必须是绝对路径');
     if (args.deeplink !== undefined && !/^https?:\/\//i.test(args.deeplink)) errs.push('deeplink 必须是 http(s):// 链接');
+  }
+  if (tool.name === 'jw_course_search') {
+    const hasFilter = ['course', 'teacher', 'classroom', 'dept', 'studentDept', 'attribute']
+      .some((k) => typeof args[k] === 'string' && args[k].trim().length > 0);
+    if (!hasFilter) errs.push('至少需要提供 course / teacher / classroom / dept / studentDept / attribute 之一');
+    if (args.weekStart != null && args.weekEnd != null && args.weekStart > args.weekEnd) {
+      errs.push('weekStart 不能大于 weekEnd');
+    }
+    if (args.periodStart != null && args.periodEnd != null && args.periodStart > args.periodEnd) {
+      errs.push('periodStart 不能大于 periodEnd');
+    }
   }
   if (errs.length) throw invalid(`参数无效：${errs.join('；')}`);
 }
@@ -884,6 +982,53 @@ async function callTool(name, args) {
     };
   }
 
+  if (name === 'jw_xk_rounds') {
+    const { data, log } = await fetchData('xk-rounds');
+    return {
+      hasOpenRound: data.hasOpenRound,
+      count: data.count,
+      formalCount: data.formalCount,
+      preselectCount: data.preselectCount,
+      formal: data.formal,
+      preselect: data.preselect,
+      notices: data.notices,
+      fetchedAt: data.fetchedAt,
+      log,
+    };
+  }
+
+  if (name === 'jw_course_search') {
+    const extra = [];
+    if (args.semester) extra.push('--semester', args.semester);
+    if (args.course) extra.push('--course', args.course);
+    if (args.teacher) extra.push('--teacher', args.teacher);
+    if (args.classroom) extra.push('--classroom', args.classroom);
+    if (args.dept) extra.push('--dept', args.dept);
+    if (args.studentDept) extra.push('--student-dept', args.studentDept);
+    if (args.attribute) extra.push('--attr', args.attribute);
+    if (args.weekday != null) extra.push('--weekday', String(args.weekday));
+    if (args.weekStart != null) extra.push('--week-start', String(args.weekStart));
+    if (args.weekEnd != null) extra.push('--week-end', String(args.weekEnd));
+    if (args.periodStart != null) extra.push('--period-start', String(args.periodStart));
+    if (args.periodEnd != null) extra.push('--period-end', String(args.periodEnd));
+    if (args.limit != null) extra.push('--limit', String(args.limit));
+    if (args.checkConflicts !== false) extra.push('--check-conflicts');
+    if (args.onlyNoConflict === true) extra.push('--only-no-conflict');
+    const { data, log } = await fetchData('courses', extra);
+    const meta = {
+      semester: data.semester,
+      totalMatched: data.totalMatched,
+      count: data.count,
+      conflictChecked: data.conflictChecked,
+      conflictCount: data.conflictCount,
+      ...(data.conflictCheckSkipped ? { conflictCheckSkipped: data.conflictCheckSkipped } : {}),
+    };
+    if (args.format === 'text') {
+      return { ...meta, text: formatCourseSearch(data), fetchedAt: data.fetchedAt, log };
+    }
+    return { ...meta, items: data.items || [], fetchedAt: data.fetchedAt, log };
+  }
+
   if (name === 'jw_page') {
     const extra = ['--path', args.path];
     if (args.method) extra.push('--method', args.method);
@@ -1078,6 +1223,7 @@ const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
 const INSTRUCTIONS =
   '南京理工大学教务系统（bkjw）：课表、成绩、考试安排、学籍、培养方案、空闲教室、功能菜单。' +
+  '另提供纯只读选课辅助工具：jw_xk_rounds 查看当前开放的正选/预选轮次与公告，jw_course_search 查询全校课程并自动对比个人课表做冲突检测（不执行自动选课或退课）。' +
   '数据比「南理学工+」准确。登录态可用 jw_refresh_login 纯 HTTP 全自动重建，不需要浏览器。' +
   '另含智慧团委（zhtw）：jw_clubs 社团、jw_activities 志愿活动、jw_volunteer_hours 志愿时长；' +
   '智慧团委模块令牌与学工令牌均已支持纯 HTTP 自动刷新（jw_zhtw_capture / jw_repair_sso），查询失效时脚本会自愈，整条链路无需浏览器；设 NJUST_NO_BROWSER=1 可彻底禁用浏览器兜底。' +

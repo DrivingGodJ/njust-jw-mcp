@@ -6,7 +6,7 @@ Ask your AI client about classes, exams, grades and volunteer hours at Nanjing U
 
 ![NJUST MCP illustration of a paper plane over a campus at dusk](docs/assets/campus.svg)
 
-[MCP setup](docs/GUIDE.en.md#mcp) · [Mac sync](docs/GUIDE.en.md#macos) · [16 tools](docs/GUIDE.en.md#tools) · [Help](docs/GUIDE.en.md#help)
+[MCP setup](docs/GUIDE.en.md#mcp) · [Mac sync](docs/GUIDE.en.md#macos) · [18 tools](docs/GUIDE.en.md#tools) · [Help](docs/GUIDE.en.md#help)
 
 ## Where can I study after class?
 
@@ -20,6 +20,7 @@ Your assistant can check week 8 with `jw_schedule`, then look up room availabili
 | What did I get in calculus? How many credits are in next semester’s plan? | Grades by course name and planned credits by semester |
 | Are there any photography clubs? | Clubs listed on the Youth League platform, with an option to show only your memberships |
 | Which volunteer events are recruiting? How many hours have I logged? | Open opportunities, hours per activity and your total |
+| Are any course-selection rounds open? Search Jiangyin courses with no conflicts. | Open formal/preselect rounds and notices (`jw_xk_rounds`), plus full-school catalog search with personal schedule conflict checks (`jw_course_search`) |
 
 ## Put classes and exams on your calendar
 
@@ -33,6 +34,8 @@ The [campus automation Skill](skills/njust-campus-automation/SKILL.md) (Chinese)
 1. Use your own NJUST single sign-on account. MCP requires Node.js 18+, Python 3 and OpenSSL.
 2. Follow the [setup guide](docs/GUIDE.en.md) to store your credentials locally and choose MCP queries, Mac sync or both.
 3. Once connected, ask your assistant to run `jw_status` for an offline check. Then ask “What classes do I have in week 8?”
+
+> **Read-only boundary**  This project (including `jw_xk_rounds` and `jw_course_search` added in `2.1.0`) is strictly read-only for campus systems: **no** concurrent enrollment or sniping, **no** CAPTCHA bypass, and **no** silent enrollment, drop, or form submission.
 
 > **Privacy**  Credentials are stored in plaintext on your machine. Your AI client receives query results. Check its data settings before using a cloud model.
 

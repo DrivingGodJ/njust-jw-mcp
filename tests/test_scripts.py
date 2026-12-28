@@ -1031,6 +1031,140 @@ class TestPureHttpSelfHeal(unittest.TestCase):
             srv.server_close()
 
 
+class TestCourseSelectionHelpers(unittest.TestCase):
+    @staticmethod
+    def _load_fetch_jw_data():
+        path = os.path.join(SCRIPTS_DIR, "fetch-jw-data.py")
+        loader = importlib.machinery.SourceFileLoader("fetch_jw_data_mod", path)
+        spec = importlib.util.spec_from_loader("fetch_jw_data_mod", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_parse_xk_center(self):
+        mod = self._load_fetch_jw_data()
+
+        # Empty list + empty alert('') ignored
+        empty_html = "<script>alert('');</script><table id='tbKxkc'><tr><td>暂无数据</td></tr></table>"
+        rounds, notices = mod.parse_xk_center(empty_html)
+        self.assertEqual(rounds, [])
+        self.assertEqual(notices, [])
+
+        # JS xkkcData[0] = new Array(...) with 9 fields + non-empty alert notice
+        html_with_round = """
+        <script>
+        alert('选课通知：请按时完成选课');
+        xkkcData[0] = new Array('2026-2027-2','公共选修','正选','第一阶段','2026-12-28 09:00','2026-12-30 17:00','ZB001','ID002','03');
+        </script>
+        """
+        rounds2, notices2 = mod.parse_xk_center(html_with_round)
+        self.assertEqual(len(rounds2), 1)
+        r = rounds2[0]
+        self.assertEqual(r["semester"], "2026-2027-2")
+        self.assertEqual(r["category"], "公共选修")
+        self.assertEqual(r["stage"], "正选")
+        self.assertEqual(r["stageType"], "第一阶段")
+        self.assertEqual(r["startTime"], "2026-12-28 09:00")
+        self.assertEqual(r["endTime"], "2026-12-30 17:00")
+        self.assertEqual(r["jx0502zbid"], "ZB001")
+        self.assertEqual(r["jx0502id"], "ID002")
+        self.assertEqual(r["xklb"], "03")
+        self.assertEqual(r["entryPath"], "/njlgdx/xk/getXkInfo?jx0502zbid=ZB001&jx0502id=ID002&xklb=03")
+        self.assertEqual(notices2, ["选课通知：请按时完成选课"])
+
+    def test_parse_xk_preselect(self):
+        mod = self._load_fetch_jw_data()
+        html = """
+        <script>alert("预选提示：仅限本年级");</script>
+        <table>
+          <tr><th>序号</th><th>学年学期</th><th>选课类别</th><th>选课阶段</th><th>选课开始时间</th><th>选课结束时间</th><th>操作</th></tr>
+          <tr>
+            <td>1</td>
+            <td>2026-2027-2</td>
+            <td>通识课预选</td>
+            <td>预选阶段</td>
+            <td>2026-12-20 10:00</td>
+            <td>2026-12-25 18:00</td>
+            <td><a href="javascript:void(0)" onclick="comeInXk('PRE-999')">进入选课</a></td>
+          </tr>
+        </table>
+        """
+        rounds, notices = mod.parse_xk_preselect(html)
+        self.assertEqual(len(rounds), 1)
+        self.assertEqual(rounds[0]["semester"], "2026-2027-2")
+        self.assertEqual(rounds[0]["category"], "通识课预选")
+        self.assertEqual(rounds[0]["stage"], "预选阶段")
+        self.assertEqual(rounds[0]["jx0502id"], "PRE-999")
+        self.assertEqual(rounds[0]["entryPath"], "/njlgdx/xkgl/xsyxxk")
+        self.assertEqual(notices, ["预选提示：仅限本年级"])
+
+    def test_parse_course_grid_43col_and_week_ranges(self):
+        mod = self._load_fetch_jw_data()
+        self.assertEqual(
+            mod.parse_week_ranges("(4-6,8-15,17-18周)"),
+            [4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18],
+        )
+
+        slots = ["010203", "0405", "0607", "080910", "111213", "14"]
+        day_headers = "".join(f"<th colspan='6'>星期{w}</th>" for w in "一二三四五六日")
+        slot_headers = "".join(f"<td>{s}</td>" for _ in range(7) for s in slots)
+        # Put 2 kbcontent1 blocks into weekday 2 (index 1), slot '0607' (index 2) => col offset 1*6+2 = 8
+        cells = [""] * 42
+        cells[8] = (
+            '<div class="kbcontent1">926117D401,926117D402<br>王老师\n(4-6,8-15,17-18周)<br>\nⅣ-A307\n</div>'
+            '<div class="kbcontent1">926117D403<br>李老师 (1-3周)<br>致真B201</div>'
+        )
+        data_tds = "".join(f"<td>{c}</td>" for c in cells)
+        html = (
+            "<table>"
+            f"<tr><th>课程</th>{day_headers}</tr>"
+            f"<tr><td>课程\\节次</td>{slot_headers}</tr>"
+            f"<tr><td>示例通识课</td>{data_tds}</tr>"
+            "</table>"
+        )
+        items = mod.parse_course_grid(html)
+        self.assertEqual(len(items), 2)
+        first, second = items
+        self.assertEqual(first["courseName"], "示例通识课")
+        self.assertEqual((first["weekday"], first["weekdayLabel"]), (2, "周二"))
+        self.assertEqual((first["slot"], first["classPeriod"]), ("0607", "06-07"))
+        self.assertEqual(first["teacherName"], "王老师")
+        self.assertEqual(first["classroom"], "Ⅳ-A307")
+        self.assertEqual(first["weeks"], [4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18])
+
+        self.assertEqual(second["teacherName"], "李老师")
+        self.assertEqual(second["weeks"], [1, 2, 3])
+        self.assertEqual(second["classroom"], "致真B201")
+
+    def test_annotate_conflicts(self):
+        mod = self._load_fetch_jw_data()
+        my_courses = [
+            {
+                "courseName": "高等数学",
+                "weekday": 2,
+                "classPeriod": "06-07",
+                "classroom": "致新A101",
+                "classWeek": [4, 5, 6, 7],
+            },
+        ]
+        items = [
+            # Same weekday, overlapping periods, overlapping weeks -> conflict
+            {"courseName": "选修A", "weekday": 2, "classPeriod": "07-08", "weeks": [6, 8]},
+            # Disjoint weeks -> no conflict
+            {"courseName": "选修B", "weekday": 2, "classPeriod": "06-07", "weeks": [9, 10]},
+            # Disjoint periods -> no conflict
+            {"courseName": "选修C", "weekday": 2, "classPeriod": "08-10", "weeks": [4, 5]},
+        ]
+        mod.annotate_conflicts(items, my_courses)
+        self.assertTrue(items[0]["conflict"])
+        self.assertEqual(items[0]["conflictsWith"][0]["courseName"], "高等数学")
+        self.assertEqual(items[0]["conflictsWith"][0]["overlapWeeks"], [6])
+        self.assertFalse(items[1]["conflict"])
+        self.assertEqual(items[1]["conflictsWith"], [])
+        self.assertFalse(items[2]["conflict"])
+        self.assertEqual(items[2]["conflictsWith"], [])
+
+
 class TestPublicRepoHygiene(unittest.TestCase):
     def test_no_pii_or_secrets_in_repo_files(self):
         r = subprocess.run(
