@@ -1,7 +1,7 @@
 {
   "name": "njust-jw-mcp",
-  "version": "2.1.0",
-  "description": "南京理工大学教务与智慧团委 MCP 服务器（课表、成绩、考试、学籍、培养方案、空闲教室、社团、志愿活动与志愿时长），纯 HTTP 登录无需浏览器；配套 njust-campus-automation skill 负责 launchd 定时同步。",
+  "version": "2.2.0",
+  "description": "南京理工大学教务与智慧团委 MCP 服务器（21 个 jw_* 工具：课表、成绩、考试、学籍、培养方案、空闲教室、选课轮次/选课/退选、社团、志愿活动与志愿时长），纯 HTTP 登录无需浏览器；配套 njust-campus-automation skill 负责 launchd 定时同步。",
   "type": "module",
   "bin": {
     "njust-jw-mcp": "./mcp/index.mjs"

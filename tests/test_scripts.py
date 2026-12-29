@@ -1164,6 +1164,295 @@ class TestCourseSelectionHelpers(unittest.TestCase):
         self.assertFalse(items[2]["conflict"])
         self.assertEqual(items[2]["conflictsWith"], [])
 
+    def test_parse_xk_center_multiline_tmpkc(self):
+        mod = self._load_fetch_jw_data()
+        html = """
+        <script>
+        function initData(){
+            var tmpKc = Array();
+            tmpKc[0] = "2026-2027-2";
+            tmpKc[1] = "任选课";
+            tmpKc[2] = "一选";
+            tmpKc[3] = "通识教育选修课";
+            tmpKc[4] = "2026-12-29 06:30";
+            tmpKc[5] = "2027-01-04 11:00";
+            tmpKc[6] = "507";
+            tmpKc[7] = "103";
+            tmpKc[8] = "6";
+            xkkcData[0] = tmpKc;
+        }
+        </script>
+        """
+        rounds, notices = mod.parse_xk_center(html)
+        self.assertEqual(len(rounds), 1)
+        self.assertEqual(notices, [])
+        r = rounds[0]
+        self.assertEqual(r["stageType"], "通识教育选修课")
+        self.assertEqual((r["jx0502zbid"], r["jx0502id"], r["xklb"]), ("507", "103", "6"))
+        self.assertEqual(r["entryPath"], "/njlgdx/xk/getXkInfo?jx0502zbid=507&jx0502id=103&xklb=6")
+
+    def test_parse_xk_info_and_conflicts(self):
+        mod = self._load_fetch_jw_data()
+        blocked_html = "<script>alert('平均学分绩点未达到限制绩点');window.location.href='AccessToXk';</script>"
+        b = mod.parse_xk_info(blocked_html)
+        self.assertTrue(b["blocked"])
+        self.assertIn("绩点", b["notice"])
+
+        info_html = """
+        <input type="hidden" name="jx0502id" id="jx0502id" value="103"/>
+        <input type="hidden" name="jx0502zbid" id="jx0502zbid" value="507"/>
+        <div class="toolstitle"><b>2026-2027-2 任选课 选课阶段：一选 通识教育选修课</b></div>
+        <script>
+        var xkkcData = new Array();
+        var yxkcData = new Array();
+        var ktxtzdid = "E002";
+        var tmpKc = Array();
+        tmpKc[1] = "示例通识甲";
+        tmpKc[2] = "通识部";
+        tmpKc[3] = "通选";
+        tmpKc[4] = "2.0";
+        if("0"=="0"){
+            tmpKc[5] = 45;
+        }else{
+            tmpKc[5] = "0";
+        }
+        tmpKc[6] = 100;
+        tmpKc[7] = "张老师";
+        tmpKc[8] = "1-8";
+        tmpKc[9] = "星期三(01-03小节)";
+        tmpKc[10] = "致真A101";
+        tmpKc[11] = "E001";
+        tmpKc[12] = "99001122";
+        tmpKc[14] = "3";
+        tmpKc[15] = "32.0";
+        tmpKc[20] = "CAT1";
+        tmpKc[21] = ",1,2,3,4,5,6,7,8,";
+        tmpKc[22] = ",301,302,303,";
+        tmpKc[25] = ""+"";
+        tmpKc[28] = "false";
+        tmpKc[29] = 55;
+        tmpKc[30] = 0;
+        xkkcData[0] = tmpKc;
+
+        var tmpKc = Array();
+        tmpKc[1] = "示例通识乙";
+        tmpKc[4] = "2.0";
+        if("1"=="0"){
+            tmpKc[5] = 10;
+        }else{
+            tmpKc[5] = "0";
+        }
+        tmpKc[6] = 50;
+        tmpKc[7] = "李老师";
+        tmpKc[8] = "1-8";
+        tmpKc[9] = "星期四(06-07小节)";
+        tmpKc[11] = "E003";
+        tmpKc[12] = "99003344";
+        tmpKc[21] = ",1,2,3,4,5,6,7,8,";
+        tmpKc[22] = ",406,407,";
+        tmpKc[30] = 1;
+        xkkcData[1] = tmpKc;
+
+        var tmpKc = Array();
+        tmpKc[0] = "Y001";
+        tmpKc[1] = "已选必修";
+        tmpKc[3] = "预置";
+        tmpKc[4] = "2.0";
+        tmpKc[5] = "1-11";
+        tmpKc[6] = "星期三(01-03小节)";
+        tmpKc[7] = "";
+        tmpKc[9] = "致理A222";
+        tmpKc[10] = "王老师";
+        tmpKc[13] = "1";
+        tmpKc[22] = "21020503";
+        yxkcData[0] = tmpKc;
+
+        var tmpKc = Array();
+        tmpKc[0] = "E002";
+        tmpKc[1] = "可退选修";
+        tmpKc[3] = "一选";
+        tmpKc[4] = "1.5";
+        tmpKc[5] = "9-16";
+        tmpKc[6] = "星期五(04-05小节)";
+        tmpKc[7] = "507";
+        tmpKc[10] = "赵老师";
+        tmpKc[13] = "0";
+        tmpKc[22] = "99002233";
+        yxkcData[1] = tmpKc;
+        </script>
+        """
+        parsed = mod.parse_xk_info(info_html)
+        self.assertFalse(parsed["blocked"])
+        self.assertEqual(parsed["meta"]["jx0502id"], "103")
+        self.assertEqual(parsed["meta"]["jx0502zbid"], "507")
+        self.assertEqual(len(parsed["available"]), 2)
+        self.assertEqual(parsed["available"][0]["remaining"], 45)
+        self.assertTrue(parsed["available"][0]["selectable"])
+        self.assertEqual(parsed["available"][1]["remaining"], 0)
+        self.assertFalse(parsed["available"][1]["selectable"])
+        self.assertTrue(parsed["selected"][0]["isNoDrop"])
+        self.assertFalse(parsed["selected"][0]["canDrop"])
+        self.assertTrue(parsed["selected"][1]["canDrop"])
+        self.assertTrue(parsed["selected"][1]["inKtxtzd"])
+
+        mod.annotate_xk_conflicts(parsed["available"], parsed["selected"])
+        self.assertTrue(parsed["available"][0]["conflict"])
+        self.assertEqual(parsed["available"][0]["conflictsWith"][0]["courseName"], "已选必修")
+        self.assertFalse(parsed["available"][1]["conflict"])
+
+    def test_xk_courses_enroll_drop_mock_e2e(self):
+        recorded_posts = []
+        center_html = """
+        <script>
+        var tmpKc = Array();
+        tmpKc[0]="2026-2027-2"; tmpKc[1]="任选课"; tmpKc[2]="一选"; tmpKc[3]="通识教育选修课";
+        tmpKc[4]="2026-12-29 06:30"; tmpKc[5]="2027-01-04 11:00";
+        tmpKc[6]="507"; tmpKc[7]="103"; tmpKc[8]="6";
+        xkkcData[0] = tmpKc;
+        </script>
+        """
+        info_html = """
+        <input type="hidden" name="jx0502id" id="jx0502id" value="103"/>
+        <input type="hidden" name="jx0502zbid" id="jx0502zbid" value="507"/>
+        <script>
+        var xkkcData = new Array(); var yxkcData = new Array(); var ktxtzdid = "S002";
+        var tmpKc = Array();
+        tmpKc[1]="模拟新课"; tmpKc[2]="通识部"; tmpKc[3]="通选"; tmpKc[4]="2.0";
+        tmpKc[5]=12; tmpKc[6]=40; tmpKc[7]="孙老师"; tmpKc[8]="1-8";
+        tmpKc[9]="星期二(08-10小节)"; tmpKc[10]="致真B101"; tmpKc[11]="A001";
+        tmpKc[12]="88001122"; tmpKc[14]="3"; tmpKc[15]="32.0"; tmpKc[20]="C1";
+        tmpKc[21]=",1,2,3,4,5,6,7,8,"; tmpKc[22]=",208,209,210,"; tmpKc[29]=28; tmpKc[30]=0;
+        xkkcData[0] = tmpKc;
+
+        var tmpKc = Array();
+        tmpKc[0]="S001"; tmpKc[1]="锁定必修"; tmpKc[5]="1-8"; tmpKc[6]="星期一(01-03小节)"; tmpKc[13]="1";
+        yxkcData[0] = tmpKc;
+
+        var tmpKc = Array();
+        tmpKc[0]="S002"; tmpKc[1]="可退选修"; tmpKc[5]="1-8"; tmpKc[6]="星期五(01-03小节)"; tmpKc[13]="0";
+        yxkcData[1] = tmpKc;
+        </script>
+        """
+        blocked_gbk = "<script>alert('平均学分绩点未达到限制绩点');</script>".encode("gb18030")
+
+        class _XkHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/njlgdx/xk/AccessToXk"):
+                    data = center_html.encode("utf-8")
+                    ctype = "text/html; charset=utf-8"
+                elif "jx0502zbid=493" in self.path:
+                    data = blocked_gbk
+                    ctype = "text/html; charset=gbk"
+                elif self.path.startswith("/njlgdx/xk/getXkInfo"):
+                    data = info_html.encode("utf-8")
+                    ctype = "text/html; charset=utf-8"
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length).decode("utf-8") if length else ""
+                form = dict(urllib.parse.parse_qsl(body, keep_blank_values=True))
+                recorded_posts.append((self.path, form))
+                if self.path == "/njlgdx/xk/processXk":
+                    resp = {"xkFlag": True, "msgContent": "选课成功", "flag1": 1, "cacheFlag": False}
+                elif self.path == "/njlgdx/xk/processTx":
+                    resp = {"txFlag": True, "msgContent": "退选成功", "flag1": 1, "cacheFlag": False}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                data = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        import urllib.parse
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _XkHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = os.path.join(tmp, "jw-cookie.json")
+                with open(cache, "w", encoding="utf-8") as f:
+                    json.dump({"cookies": [{"domain": "bkjw.njust.edu.cn", "name": "JSESSIONID", "value": "mock"}]}, f)
+                env = os.environ.copy()
+                env["NJUST_BKJW_BASE"] = "http://127.0.0.1:%d" % srv.server_address[1]
+                script = os.path.join(SCRIPTS_DIR, "fetch-jw-data.py")
+
+                def run_cli(*args):
+                    r = subprocess.run(
+                        [sys.executable, script] + list(args) + ["--cache", cache],
+                        capture_output=True, text=True, env=env, timeout=15,
+                    )
+                    self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                    return json.loads(r.stdout)
+
+                # 1. xk-courses (normal + GBK blocked)
+                c = run_cli("xk-courses", "--round", "通识")
+                self.assertFalse(c["blocked"])
+                self.assertEqual(c["count"], 1)
+                self.assertEqual(c["selectedCount"], 2)
+                self.assertEqual(c["available"][0]["jx0404id"], "A001")
+
+                cb = run_cli("xk-courses", "--zbid", "493", "--xkid", "101", "--xklb", "1")
+                self.assertTrue(cb["blocked"])
+                self.assertIn("绩点", cb["notice"])
+
+                # 2. xk-enroll preview MUST NOT POST
+                ep = run_cli("xk-enroll", "--round", "通识", "--jx0404id", "A001")
+                self.assertTrue(ep["preview"])
+                self.assertFalse(ep["submitted"])
+                self.assertTrue(ep["canSubmit"])
+                self.assertEqual(recorded_posts, [])
+
+                # 3. xk-enroll confirm posts all 10 fields once
+                ec = run_cli("xk-enroll", "--round", "通识", "--jx0404id", "A001", "--confirm")
+                self.assertTrue(ec["ok"])
+                self.assertTrue(ec["submitted"])
+                self.assertEqual(len(recorded_posts), 1)
+                path1, form1 = recorded_posts[0]
+                self.assertEqual(path1, "/njlgdx/xk/processXk")
+                self.assertEqual(form1, {
+                    "jx0502id": "103", "jx0404id": "A001", "jx0502zbid": "507",
+                    "xf": "2.0", "kch": "88001122", "zxs": "32.0",
+                    "kcsx": "3", "szkcfl": "C1", "kkzcmx": ",1,2,3,4,5,6,7,8,", "kcsjmx": ",208,209,210,",
+                })
+
+                # 4. xk-drop preview & locked guard MUST NOT POST
+                dp = run_cli("xk-drop", "--round", "通识", "--jx0404id", "S002")
+                self.assertTrue(dp["preview"])
+                self.assertTrue(dp["canDrop"])
+                self.assertEqual(len(recorded_posts), 1)
+
+                dl = run_cli("xk-drop", "--round", "通识", "--jx0404id", "S001", "--confirm")
+                self.assertFalse(dl["ok"])
+                self.assertFalse(dl["submitted"])
+                self.assertEqual(len(recorded_posts), 1)
+
+                # 5. xk-drop confirm on droppable course posts 3 fields once
+                dc = run_cli("xk-drop", "--round", "通识", "--jx0404id", "S002", "--confirm")
+                self.assertTrue(dc["ok"])
+                self.assertTrue(dc["submitted"])
+                self.assertEqual(len(recorded_posts), 2)
+                path2, form2 = recorded_posts[1]
+                self.assertEqual(path2, "/njlgdx/xk/processTx")
+                self.assertEqual(form2, {"jx0502id": "103", "jx0404id": "S002", "jx0502zbid": "507"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 class TestPublicRepoHygiene(unittest.TestCase):
     def test_no_pii_or_secrets_in_repo_files(self):

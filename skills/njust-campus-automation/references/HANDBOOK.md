@@ -4,7 +4,7 @@
 >
 > 文中 `scripts/`、`data/` 均相对 skill 根目录 `skills/njust-campus-automation/`（仓库根的 `scripts` 是指向它的软链接）。
 
-**MCP 与 Skill 的分工**：查询与交互式操作走 MCP（`mcp/`，18 个 tool，版本 `2.1.0`）；**无人值守、有副作用、耗时的同步**（日历 / 成绩 / 培养方案）走本 Skill 的 launchd 独立脚本，不包成 tool。
+**MCP 与 Skill 的分工**：查询与交互式操作走 MCP（`mcp/`，21 个 tool，版本 `2.2.0`）；**无人值守、有副作用、耗时的同步**（日历 / 成绩 / 培养方案）走本 Skill 的 launchd 独立脚本，不包成 tool。
 
 **结构约束**：`scripts/` 与 `data/` 的相对位置不要动——脚本用 `SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"` 定位。数据目录由 `njust_config.py` 的 `resolve_data_dir()` 解析，优先级：`$NJUST_DATA_DIR`（或 `config.json` 的 `dataDir`）→ `$SKILL_DIR/data`（仅当其中有真实 `*.json`，模板 `*.json.example` 不算）→ 仓库根 `data/` → `~/.config/njust/data`。
 
@@ -942,8 +942,10 @@ python3 scripts/build-study-hall.py --dry      # 只看结果不写文件
 
 登录和进入应用只表示获得访问能力，不代表用户授权提交、选课、退课、缴费、预约、发送消息或修改资料。读取和核对可以按用户请求进行；任何会改变校园系统状态的操作，必须由用户在当前任务中明确要求，并在操作后独立回读确认结果。
 
-`v2.1.0` 新增的选课辅助能力严格限定为**只读查询**：
+`v2.1.0` 起新增选课查询，`v2.2.0` 补齐选课中心余量/已选/冲突检查与两段式强确认选课/退选：
 
-- `jw_xk_rounds`（`fetch-jw-data.py xk-rounds`）：只读 `GET` 查询当前开放的正选 / 预选轮次与系统通知。
+- `jw_xk_rounds`（`fetch-jw-data.py xk-rounds`）：只读 `GET` 查询当前开放的正选 / 预选轮次与系统通知（已适配强智多行 `tmpKc` 块）。
 - `jw_course_search`（`fetch-jw-data.py courses`）：只读查询全校课程开课目录，并可自动与当前个人课表做时间冲突检查（至少需提供一个筛选条件）。
-- **明确禁止**：不做并发抢课、不绕过验证码、不静默执行选课 / 退课或提交任何表单。
+- `jw_xk_courses`（`fetch-jw-data.py xk-courses`）：只读 `GET` 查询指定轮次的可选课程余量、已选课程（含 `isNoDrop` / `canDrop` 锁定状态）及课表冲突；自动解码 GBK 限制提示，瞬态 502 错误页仅重试 1 次。
+- `jw_xk_enroll`（`fetch-jw-data.py xk-enroll`）/ `jw_xk_drop`（`fetch-jw-data.py xk-drop`）：**两段式强确认**。默认 `confirm=false` 仅做只读预检预览（不发写请求）；仅当用户在当前任务明确确认具体教学班 `jx0404id` 后传 `confirm=true`，才单次 `POST` 提交 `/njlgdx/xk/processXk` 或 `/njlgdx/xk/processTx`（无重试）。
+- **明确禁止**：不做并发抢课、不绕过验证码、不静默执行选课 / 退课或提交任何表单；退选时遇 `isNoDrop=1` 锁定课程直接阻止。

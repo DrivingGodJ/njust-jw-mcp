@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ANCHOR = 'auto-login.py';
-const FALLBACK_VERSION = '2.1.0';
+const FALLBACK_VERSION = '2.2.0';
 
 function readVersion() {
   for (const p of [path.join(HERE, 'package.json'), path.join(HERE, '..', 'package.json')]) {
@@ -321,6 +321,33 @@ function formatWeeksCompact(weeks) {
   return `${weeks[0]}-${weeks[weeks.length - 1]}周等${weeks.length}周`;
 }
 
+function formatXkCourses(data) {
+  if (data.blocked) return `无法进入该选课轮次：${data.notice || '教务系统拒绝进入'}`;
+  const lines = [];
+  const head = [data.title || data.round?.stageType || '选课中心'];
+  head.push(`可选 ${data.totalMatched ?? 0}/${data.totalAvailable ?? 0} 条（展示 ${data.count ?? 0} 条）`);
+  if (data.conflictCount != null) head.push(`冲突 ${data.conflictCount} 条`);
+  head.push(`已选 ${data.selectedCount ?? 0} 门`);
+  lines.push(`（${head.join('，')}）`);
+  for (const it of data.available || []) {
+    const tag = !it.selectable
+      ? '[不可选]'
+      : it.conflict
+        ? `[冲突: ${(it.conflictsWith || []).map((c) => c.courseName).join('、') || '时间重叠'}]`
+        : '[无冲突]';
+    const rem = it.remaining !== '' && it.remaining != null ? `余${it.remaining}` : '';
+    const cap = it.capacity !== '' && it.capacity != null ? `/${it.capacity}` : '';
+    lines.push(`- ${tag} ${it.courseName} (${it.jx0404id})  ${it.credits}学分  ${rem}${cap}  ${it.teacherName}  ${it.weeksText}周 ${it.timeText}  ${it.classroom}`);
+  }
+  if ((data.selected || []).length) {
+    lines.push('已选课程：');
+    for (const s of data.selected) {
+      lines.push(`- ${s.canDrop ? '[可退]' : '[锁定]'} ${s.courseName} (${s.jx0404id})  ${s.credits}学分  ${s.teacherName}  ${s.timeText}  ${s.classroom}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 function formatCourseSearch(data) {
   const items = data.items || [];
   if (!items.length) return '（没有匹配的课程）';
@@ -470,10 +497,78 @@ const TOOLS = [
     name: 'jw_xk_rounds',
     title: '选课轮次查询',
     description:
-      '纯只读查询教务系统当前开放的正选与预选轮次（含时间范围与系统提示公告）。' +
-      '仅用于查看选课状态，不执行选课或退课。',
+      '纯只读查询教务系统当前开放的正选与预选轮次（含时间范围、jx0502zbid/jx0502id/xklb 与系统提示公告）。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { title: '选课轮次查询', ...READ_REMOTE },
+  },
+  {
+    name: 'jw_xk_courses',
+    title: '选课中心可选与已选课程',
+    description:
+      '纯只读查询指定开放选课轮次的可选课程、实时余量、已选课程与时间冲突标注。' +
+      '可传 round（关键词，如「通识」「必修」「专业选修」「个性」）或 jx0502zbid（从 jw_xk_rounds 获取）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        round: { type: 'string', maxLength: 50, description: '选课轮次关键词，如「通识」「必修」「专业选修」「个性」。' },
+        jx0502zbid: { type: 'string', maxLength: 30, description: '选课轮次主 ID（从 jw_xk_rounds 获取）。' },
+        jx0502id: { type: 'string', maxLength: 30, description: '可选，轮次 jx0502id。' },
+        xklb: { type: 'string', maxLength: 20, description: '可选，选课类别 xklb。' },
+        course: { type: 'string', maxLength: 100, description: '课程名称或课程编号关键词。' },
+        teacher: { type: 'string', maxLength: 50, description: '教师姓名关键词。' },
+        classroom: { type: 'string', maxLength: 50, description: '教室/校区关键词。' },
+        onlyAvailable: { type: 'boolean', description: '是否仅显示可选且余量大于 0 的课程，默认 false。' },
+        onlyNoConflict: { type: 'boolean', description: '是否仅显示与已选课无冲突的课程，默认 false。' },
+        includeSelected: { type: 'boolean', description: '是否返回已选课程列表，默认 true。' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: '返回可选课程上限（1-200），默认 50。' },
+        format: { type: 'string', enum: ['json', 'text'], description: '返回格式：json（默认）或 text。' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { title: '选课中心可选与已选课程', ...READ_REMOTE },
+  },
+  {
+    name: 'jw_xk_enroll',
+    title: '选课提交（需二次确认）',
+    description:
+      '向教务系统提交单次选课（POST processXk）。' +
+      '安全规则：默认 confirm=false 仅预览课程详情、实时余量与冲突，绝不提交；' +
+      '必须经用户明确确认具体教学班后才可传 confirm=true 执行单次提交。严禁循环或并发抢课。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jx0404id: { type: 'string', maxLength: 40, description: '目标教学班 ID（从 jw_xk_courses 获取）。必填。' },
+        round: { type: 'string', maxLength: 50, description: '选课轮次关键词，如「通识」「必修」「专业选修」「个性」。' },
+        jx0502zbid: { type: 'string', maxLength: 30, description: '选课轮次主 ID。' },
+        jx0502id: { type: 'string', maxLength: 30, description: '可选，轮次 jx0502id。' },
+        xklb: { type: 'string', maxLength: 20, description: '可选，选课类别 xklb。' },
+        confirm: { type: 'boolean', description: '默认 false（仅预览不提交）；经用户明确确认后传 true 才执行单次选课。' },
+      },
+      required: ['jx0404id'],
+      additionalProperties: false,
+    },
+    annotations: { title: '选课提交（需二次确认）', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: 'jw_xk_drop',
+    title: '退选课程（高危，需二次确认）',
+    description:
+      '向教务系统提交单次退选（POST processTx）。高危操作：退选后可能无法重新选回！' +
+      '默认 confirm=false 仅预览课程信息与 canDrop；必须获得用户明确二次确认后才可传 confirm=true 执行单次退选。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jx0404id: { type: 'string', maxLength: 40, description: '要退选的已选教学班 ID。必填。' },
+        round: { type: 'string', maxLength: 50, description: '选课轮次关键词（如「通识」「必修」）。' },
+        jx0502zbid: { type: 'string', maxLength: 30, description: '选课轮次主 ID。' },
+        jx0502id: { type: 'string', maxLength: 30, description: '可选，轮次 jx0502id。' },
+        xklb: { type: 'string', maxLength: 20, description: '可选，选课类别 xklb。' },
+        confirm: { type: 'boolean', description: '默认 false（仅预览不退选）；经用户明确二次确认后传 true 才执行单次退选。' },
+      },
+      required: ['jx0404id'],
+      additionalProperties: false,
+    },
+    annotations: { title: '退选课程（高危，需二次确认）', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   {
     name: 'jw_course_search',
@@ -723,6 +818,11 @@ function validateArgs(tool, args) {
   if (tool.name === 'jw_open_app') {
     if (args.screenshot !== undefined && !path.isAbsolute(args.screenshot)) errs.push('screenshot 必须是绝对路径');
     if (args.deeplink !== undefined && !/^https?:\/\//i.test(args.deeplink)) errs.push('deeplink 必须是 http(s):// 链接');
+  }
+  if (tool.name === 'jw_xk_courses' || tool.name === 'jw_xk_enroll' || tool.name === 'jw_xk_drop') {
+    const hasRound = ['round', 'jx0502zbid']
+      .some((k) => typeof args[k] === 'string' && args[k].trim().length > 0);
+    if (!hasRound) errs.push('至少需要提供 round 或 jx0502zbid 之一');
   }
   if (tool.name === 'jw_course_search') {
     const hasFilter = ['course', 'teacher', 'classroom', 'dept', 'studentDept', 'attribute']
@@ -997,6 +1097,50 @@ async function callTool(name, args) {
     };
   }
 
+  if (name === 'jw_xk_courses') {
+    const extra = [];
+    if (args.round) extra.push('--round', args.round);
+    if (args.jx0502zbid) extra.push('--zbid', args.jx0502zbid);
+    if (args.jx0502id) extra.push('--xkid', args.jx0502id);
+    if (args.xklb) extra.push('--xklb', args.xklb);
+    if (args.course) extra.push('--course', args.course);
+    if (args.teacher) extra.push('--teacher', args.teacher);
+    if (args.classroom) extra.push('--classroom', args.classroom);
+    if (args.onlyAvailable === true) extra.push('--only-available');
+    if (args.onlyNoConflict === true) extra.push('--only-no-conflict');
+    if (args.includeSelected === false) extra.push('--no-selected');
+    if (args.limit != null) extra.push('--limit', String(args.limit));
+    const { data, log } = await fetchData('xk-courses', extra);
+    if (args.format === 'text') {
+      return {
+        round: data.round,
+        blocked: !!data.blocked,
+        notice: data.notice || '',
+        totalAvailable: data.totalAvailable,
+        totalMatched: data.totalMatched,
+        count: data.count,
+        conflictCount: data.conflictCount,
+        selectedCount: data.selectedCount,
+        text: formatXkCourses(data),
+        fetchedAt: data.fetchedAt,
+        log,
+      };
+    }
+    return { ...data, log };
+  }
+
+  if (name === 'jw_xk_enroll' || name === 'jw_xk_drop') {
+    const extra = ['--jx0404id', args.jx0404id];
+    if (args.round) extra.push('--round', args.round);
+    if (args.jx0502zbid) extra.push('--zbid', args.jx0502zbid);
+    if (args.jx0502id) extra.push('--xkid', args.jx0502id);
+    if (args.xklb) extra.push('--xklb', args.xklb);
+    if (args.confirm === true) extra.push('--confirm');
+    const kind = name === 'jw_xk_enroll' ? 'xk-enroll' : 'xk-drop';
+    const { data, log } = await fetchData(kind, extra);
+    return { ...data, log };
+  }
+
   if (name === 'jw_course_search') {
     const extra = [];
     if (args.semester) extra.push('--semester', args.semester);
@@ -1223,7 +1367,8 @@ const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
 const INSTRUCTIONS =
   '南京理工大学教务系统（bkjw）：课表、成绩、考试安排、学籍、培养方案、空闲教室、功能菜单。' +
-  '另提供纯只读选课辅助工具：jw_xk_rounds 查看当前开放的正选/预选轮次与公告，jw_course_search 查询全校课程并自动对比个人课表做冲突检测（不执行自动选课或退课）。' +
+  '选课完整流程：先 jw_xk_rounds 看开放轮次 → jw_xk_courses 查可选课、实时余量与冲突 → jw_xk_enroll/jw_xk_drop 默认 confirm=false 预览 → 经用户明确确认具体教学班后才传 confirm=true 单次提交（严禁循环抢课或未确认退课）。' +
+  'jw_course_search 可按条件查询全校课程课表并对比当前课表做冲突检测。' +
   '数据比「南理学工+」准确。登录态可用 jw_refresh_login 纯 HTTP 全自动重建，不需要浏览器。' +
   '另含智慧团委（zhtw）：jw_clubs 社团、jw_activities 志愿活动、jw_volunteer_hours 志愿时长；' +
   '智慧团委模块令牌与学工令牌均已支持纯 HTTP 自动刷新（jw_zhtw_capture / jw_repair_sso），查询失效时脚本会自愈，整条链路无需浏览器；设 NJUST_NO_BROWSER=1 可彻底禁用浏览器兜底。' +

@@ -15,6 +15,9 @@
     plan       培养方案 / 执行计划（POST /njlgdx/pyfa/pyfa_query，按学期查课程与学分）
     xk-rounds  选课轮次查询（只读 GET 选课中心与预选列表）
     courses    全校课程检索与可选冲突检测（只读 POST /njlgdx/kbcx/kbxx_kc_ifr）
+    xk-courses 选课中心内页查询（只读 GET getXkInfo：可选课/余量/已选课/冲突）
+    xk-enroll  单次选课提交（默认仅预览，显式 --confirm 才 POST processXk）
+    xk-drop    单次退选提交（默认仅预览，显式 --confirm 才 POST processTx）
 
 用法:
     fetch-jw-data.py <kind> [--out PATH] [--cache PATH] [--auto-capture]
@@ -51,7 +54,7 @@ BROWSER_CAPTURE_TIMEOUT = cfg.BROWSER_CAPTURE_TIMEOUT
 MAINT_PAT = cfg.MAINT_PAT
 ServiceDown = cfg.ServiceDown
 NetworkDown = cfg.NetworkDown
-BASE = "https://bkjw.njust.edu.cn"
+BASE = os.environ.get("NJUST_BKJW_BASE") or "https://bkjw.njust.edu.cn"
 MAIN = "/njlgdx/framework/main.jsp"
 
 # kind -> (method, path, referer)
@@ -73,10 +76,24 @@ def clean_cell(s):
 
 
 def cookies_from(cache):
-    jars = [c for c in (cache.get("cookies") or []) if "bkjw.njust.edu.cn" in (c.get("domain") or "")]
+    base_host = urllib.parse.urlparse(BASE).hostname or "bkjw.njust.edu.cn"
+    jars = [
+        c for c in (cache.get("cookies") or [])
+        if "bkjw.njust.edu.cn" in (c.get("domain") or "") or base_host in (c.get("domain") or "")
+    ]
     if not jars:
         raise PermissionError("缓存里没有 bkjw 的 cookie")
     return "; ".join("%s=%s" % (c["name"], c["value"]) for c in jars)
+
+
+def _decode_bytes(raw):
+    """优先 UTF-8；遇到 GBK 错误页/alert（产生替换字符）时回退 gb18030。"""
+    text = raw.decode("utf-8", "replace")
+    if "\ufffd" in text:
+        alt = raw.decode("gb18030", "replace")
+        if alt.count("\ufffd") < text.count("\ufffd"):
+            return alt
+    return text
 
 
 def request(cache, kind, data=None, path_override=None, method_override=None, referer_override=None):
@@ -100,6 +117,7 @@ def request(cache, kind, data=None, path_override=None, method_override=None, re
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             raw = r.read()
+            final_url = r.geturl() or ""
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             raise PermissionError("cookie 已失效（HTTP %d）" % e.code) from e
@@ -108,14 +126,56 @@ def request(cache, kind, data=None, path_override=None, method_override=None, re
         raise
     except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionError) as e:
         raise NetworkDown("网络层故障：%s" % (getattr(e, "reason", None) or e)) from e
-    text = raw.decode("utf-8", "replace")
+    if "error.njust.edu.cn" in final_url:
+        raise ServiceDown("教务跳转错误页（%s，%d 字节）" % (final_url.split("?")[0], len(raw)))
+    text = _decode_bytes(raw)
     if 'type="password"' in text or "请先登录系统" in text:
         raise PermissionError("cookie 已失效，跳回登录页")
     # 维护页通常仍是 200，且不含登录表单 —— 只能靠关键词认。
     m = MAINT_PAT.search(text)
-    if m:
-        raise ServiceDown("教务返回维护页（命中「%s」，%d 字节）" % (m.group(0), len(raw)))
+    if m or "出错啦" in text or "系统开小差了" in text:
+        hit = m.group(0) if m else "出错啦"
+        raise ServiceDown("教务返回维护页（命中「%s」，%d 字节）" % (hit, len(raw)))
     return text, len(raw)
+
+
+def request_json(cache, path, data, referer=None):
+    """发送单次 AJAX POST（绝不自动重试），用于 processXk / processTx。"""
+    body = urllib.parse.urlencode(data or {}).encode("utf-8")
+    headers = {
+        "Cookie": cookies_from(cache),
+        "User-Agent": cache.get("ua") or "Mozilla/5.0",
+        "Referer": BASE + (referer or MAIN),
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    req = urllib.request.Request(BASE + path, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            final_url = r.geturl() or ""
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise PermissionError("cookie 已失效（HTTP %d）" % e.code) from e
+        if e.code >= 500 or e.code == 429:
+            raise ServiceDown("教务 HTTP %d（疑似维护/过载）" % e.code) from e
+        raise
+    except (urllib.error.URLError, ssl.SSLError, TimeoutError, ConnectionError) as e:
+        raise NetworkDown("网络层故障：%s" % (getattr(e, "reason", None) or e)) from e
+    if "error.njust.edu.cn" in final_url:
+        raise ServiceDown("教务跳转错误页（%s，%d 字节）" % (final_url.split("?")[0], len(raw)))
+    text = _decode_bytes(raw).strip()
+    if 'type="password"' in text or "请先登录系统" in text:
+        raise PermissionError("cookie 已失效，跳回登录页")
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        m = MAINT_PAT.search(text)
+        if m or "出错啦" in text:
+            raise ServiceDown("教务返回错误页（%d 字节）" % len(raw)) from e
+        raise RuntimeError("选课接口返回非 JSON（%s）：%s" % (e, text[:200])) from e
 
 
 # ---------------- 解析 ----------------
@@ -349,11 +409,126 @@ def _build_xk_entry_path(jx0502zbid, jx0502id, xklb):
     )
 
 
+def _eval_js_literal(expr):
+    """安全求值强智选课 JS 里简单的字面量表达式（字符串/拼接/整数/浮点）。"""
+    s = (expr or "").strip()
+    if not s:
+        return ""
+    if "+" in s:
+        parts = []
+        i = 0
+        n = len(s)
+        while i < n:
+            while i < n and s[i] in " \t\r\n":
+                i += 1
+            if i >= n:
+                break
+            if s[i] in ("'", '"'):
+                q = s[i]
+                i += 1
+                buf = []
+                while i < n:
+                    ch = s[i]
+                    if ch == "\\" and i + 1 < n:
+                        buf.append(s[i:i + 2])
+                        i += 2
+                        continue
+                    if ch == q:
+                        i += 1
+                        break
+                    buf.append(ch)
+                    i += 1
+                parts.append(_js_unescape("".join(buf)))
+            elif s[i] == "+":
+                i += 1
+            else:
+                j = s.find("+", i)
+                tok = (s[i:] if j < 0 else s[i:j]).strip()
+                parts.append(tok)
+                i = n if j < 0 else j + 1
+        return "".join(parts)
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        return _js_unescape(s[1:-1])
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"-?\d+\.\d+", s):
+        return float(s)
+    return s
+
+
+def _parse_js_tmpkc_blocks(html_text, array_name):
+    """解析强智多行 tmpKc JS 块赋值：
+    var tmpKc = Array(); tmpKc[0] = ...; if("a"=="b"){ tmpKc[5] = 1; }else{ tmpKc[5] = "0"; } <array_name>[i] = tmpKc;
+    """
+    pat = re.compile(
+        r"var\s+tmpKc\s*=\s*(?:new\s+)?Array\s*\(\s*\)\s*;(.*?)"
+        + re.escape(array_name)
+        + r"\s*\[\s*(\d+)\s*\]\s*=\s*tmpKc\s*;",
+        re.S,
+    )
+    if_re = re.compile(
+        r"""if\s*\(\s*(['"]?)([^'"=]*)\1\s*==\s*(['"]?)([^'")\s]*)\3\s*\)\s*\{([^}]*)\}\s*(?:else\s*\{([^}]*)\})?""",
+        re.S,
+    )
+    assign_re = re.compile(r"tmpKc\s*\[\s*(\d+)\s*\]\s*=\s*([^;]+);")
+    indexed = []
+    for m in pat.finditer(html_text):
+        body = m.group(1)
+        idx = int(m.group(2))
+        row = {}
+
+        def _apply_cond(cm):
+            left, right = cm.group(2), cm.group(4)
+            chosen = cm.group(5) if left == right else (cm.group(6) or "")
+            return chosen
+
+        resolved = if_re.sub(_apply_cond, body)
+        for am in assign_re.finditer(resolved):
+            row[int(am.group(1))] = _eval_js_literal(am.group(2))
+        indexed.append((idx, row))
+    indexed.sort(key=lambda pair: pair[0])
+    return [row for _, row in indexed]
+
+
+def _to_str(val):
+    if val is None:
+        return ""
+    return str(val).strip()
+
+
+def _to_int_or_str(val):
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, int):
+        return val
+    s = _to_str(val)
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    return s
+
+
 def parse_xk_center(html_text):
     """解析正式选课中心页 /njlgdx/xk/AccessToXk 的轮次与公告（纯函数，只读）。"""
     notices = _extract_alerts(html_text)
     indexed = []
     pushed = []
+
+    # 真实强智格式：多行 var tmpKc = Array(); tmpKc[0]=...; xkkcData[i] = tmpKc;
+    for idx, row in enumerate(_parse_js_tmpkc_blocks(html_text, "xkkcData")):
+        vals = [_to_str(row.get(k, "")) for k in range(9)]
+        rec = {
+            "semester": vals[0],
+            "category": vals[1],
+            "stage": vals[2],
+            "stageType": vals[3],
+            "startTime": vals[4],
+            "endTime": vals[5],
+            "jx0502zbid": vals[6],
+            "jx0502id": vals[7],
+            "xklb": vals[8],
+            "entryPath": _build_xk_entry_path(vals[6], vals[7], vals[8]),
+        }
+        indexed.append((idx, rec))
 
     pat = re.compile(
         r"xkkcData\s*(?:\[\s*(\d+)\s*\]\s*=\s*(new\s+Array\s*\(|\[)|\.push\s*\(\s*(new\s+Array\s*\(|\[))"
@@ -660,6 +835,289 @@ def parse_course_grid(html_text):
     return items
 
 
+XK_ENROLL_PATH = "/njlgdx/xk/processXk"
+XK_DROP_PATH = "/njlgdx/xk/processTx"
+_WD_NAME_MAP = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7, "天": 7}
+_TIME_SEG_RE = re.compile(r"星期([一二三四五六日天])\s*[（(]\s*(\d+)\s*(?:-\s*(\d+)\s*)?(?:小)?节\s*[）)]")
+
+
+def _extract_hidden_val(html_text, field_id):
+    m = re.search(
+        r"""<input[^>]+(?:id|name)=["']%s["'][^>]*value=["']([^"']*)["']""" % re.escape(field_id),
+        html_text,
+        re.I,
+    )
+    if m:
+        return htmllib.unescape(m.group(1)).strip()
+    m2 = re.search(
+        r"""<input[^>]+value=["']([^"']*)["'][^>]*(?:id|name)=["']%s["']""" % re.escape(field_id),
+        html_text,
+        re.I,
+    )
+    return htmllib.unescape(m2.group(1)).strip() if m2 else ""
+
+
+def parse_xk_info(html_text):
+    """解析选课内页 /njlgdx/xk/getXkInfo 的可选课、已选课与元数据（纯函数）。"""
+    alerts = _extract_alerts(html_text)
+    if "xkkcData" not in html_text and "yxkcData" not in html_text and alerts:
+        return {
+            "blocked": True,
+            "notice": "；".join(alerts),
+            "meta": {},
+            "available": [],
+            "selected": [],
+        }
+
+    m_title = re.search(r'<div[^>]*class=["\']toolstitle["\'][^>]*>(.*?)</div>', html_text, re.S | re.I)
+    m_ktxt = re.search(r'var\s+ktxtzdid\s*=\s*"([^"]*)"', html_text)
+    ktxt_set = {x.strip() for x in (m_ktxt.group(1).split(",") if m_ktxt else []) if x.strip()}
+    meta = {
+        "title": clean_cell(m_title.group(1)) if m_title else "",
+        "jx0502id": _extract_hidden_val(html_text, "jx0502id"),
+        "jx0502zbid": _extract_hidden_val(html_text, "jx0502zbid"),
+        "sfktx": _extract_hidden_val(html_text, "sfktx"),
+        "ktxtzdids": sorted(ktxt_set),
+    }
+
+    available = []
+    for row in _parse_js_tmpkc_blocks(html_text, "xkkcData"):
+        jx0404id = _to_str(row.get(11))
+        if not jx0404id:
+            continue
+        available.append({
+            "jx0404id": jx0404id,
+            "courseName": _to_str(row.get(1)),
+            "department": _to_str(row.get(2)),
+            "courseAttr": _to_str(row.get(3)),
+            "credits": _to_str(row.get(4)),
+            "remaining": _to_int_or_str(row.get(5, "")),
+            "capacity": _to_int_or_str(row.get(6, "")),
+            "teacherName": _to_str(row.get(7)),
+            "weeksText": _to_str(row.get(8)),
+            "timeText": _to_str(row.get(9)),
+            "classroom": _to_str(row.get(10)),
+            "courseNo": _to_str(row.get(12)),
+            "kcsx": _to_str(row.get(14)),
+            "hours": _to_str(row.get(15)),
+            "majorDirection": _to_str(row.get(17)),
+            "className": _to_str(row.get(18)),
+            "groupName": _to_str(row.get(19)),
+            "szkcfl": _to_str(row.get(20)),
+            "kkzcmx": _to_str(row.get(21)),
+            "kcsjmx": _to_str(row.get(22)),
+            "seqNo": _to_str(row.get(24)),
+            "note": _to_str(row.get(25)),
+            "teacherTitle": _to_str(row.get(26)),
+            "courseSystem": _to_str(row.get(27)),
+            "isGray": _to_str(row.get(28)).lower() == "true",
+            "selectedCount": _to_int_or_str(row.get(29, 0)),
+            "selectable": _to_str(row.get(30)) != "1",
+            "campusExtra": _to_str(row.get(31)),
+        })
+
+    selected = []
+    for row in _parse_js_tmpkc_blocks(html_text, "yxkcData"):
+        jx0404id = _to_str(row.get(0))
+        if not jx0404id:
+            continue
+        is_no_drop = _to_str(row.get(13)) == "1"
+        round_zbid = _to_str(row.get(7))
+        selected.append({
+            "jx0404id": jx0404id,
+            "courseName": _to_str(row.get(1)),
+            "department": _to_str(row.get(2)),
+            "stage": _to_str(row.get(3)),
+            "credits": _to_str(row.get(4)),
+            "weeksText": _to_str(row.get(5)),
+            "timeText": _to_str(row.get(6)),
+            "roundZbid": round_zbid,
+            "hours": _to_str(row.get(8)),
+            "classroom": _to_str(row.get(9)),
+            "teacherName": _to_str(row.get(10)),
+            "jx0501id": _to_str(row.get(11)),
+            "courseAttr": _to_str(row.get(12)),
+            "isNoDrop": is_no_drop,
+            "canDrop": not is_no_drop,
+            "inKtxtzd": (jx0404id in ktxt_set) or (bool(meta["jx0502zbid"]) and round_zbid == meta["jx0502zbid"]),
+            "maxCount": _to_int_or_str(row.get(17, "")),
+            "selectedCount": _to_int_or_str(row.get(20, "")),
+            "courseNo": _to_str(row.get(22)),
+        })
+
+    return {
+        "blocked": False,
+        "notice": "；".join(alerts),
+        "meta": meta,
+        "available": available,
+        "selected": selected,
+    }
+
+
+def parse_xk_time_slots(weeks_text, time_text, kkzcmx="", kcsjmx=""):
+    """解析选课记录的 (weeks_set, slots_set[(weekday, period_num)])。"""
+    weeks = set()
+    if kkzcmx:
+        for tok in kkzcmx.split(","):
+            tok = tok.strip()
+            if tok.isdigit() and int(tok) > 0:
+                weeks.add(int(tok))
+    if not weeks and weeks_text:
+        weeks = set(parse_week_ranges(weeks_text))
+
+    slots = set()
+    if kcsjmx:
+        for tok in kcsjmx.split(","):
+            tok = tok.strip()
+            if tok.isdigit() and len(tok) >= 3:
+                wd = int(tok[0])
+                p = int(tok[1:])
+                if 1 <= wd <= 7 and p > 0:
+                    slots.add((wd, p))
+    if not slots and time_text:
+        for m in _TIME_SEG_RE.finditer(time_text):
+            wd = _WD_NAME_MAP.get(m.group(1), 0)
+            p1 = int(m.group(2))
+            p2 = int(m.group(3)) if m.group(3) else p1
+            if p1 > p2:
+                p1, p2 = p2, p1
+            if 1 <= wd <= 7:
+                for p in range(p1, p2 + 1):
+                    slots.add((wd, p))
+    return weeks, slots
+
+
+def annotate_xk_conflicts(available, selected):
+    """为选课内页可选课程标注与已选课程的时间冲突。"""
+    sel_parsed = []
+    for s in selected or []:
+        sw, ss = parse_xk_time_slots(s.get("weeksText", ""), s.get("timeText", ""))
+        sel_parsed.append((s, sw, ss))
+
+    for it in available or []:
+        iw, islots = parse_xk_time_slots(
+            it.get("weeksText", ""),
+            it.get("timeText", ""),
+            it.get("kkzcmx", ""),
+            it.get("kcsjmx", ""),
+        )
+        hits = []
+        if iw and islots:
+            for s, sw, ss in sel_parsed:
+                if s.get("jx0404id") == it.get("jx0404id"):
+                    continue
+                ow = sorted(iw & sw)
+                oslots = sorted(islots & ss)
+                if ow and oslots:
+                    hits.append({
+                        "courseName": s.get("courseName", ""),
+                        "jx0404id": s.get("jx0404id", ""),
+                        "timeText": s.get("timeText", ""),
+                        "overlapWeeks": ow,
+                        "overlapSlots": ["周%s第%d节" % (WD[w - 1], p) for w, p in oslots],
+                    })
+        it["conflict"] = bool(hits)
+        it["conflictsWith"] = hits
+    return available
+
+
+def _public_xk_course(it):
+    """精简可选课程字段（移除内部拼装参数 kkzcmx/kcsjmx）。"""
+    keep = (
+        "jx0404id", "courseNo", "courseName", "department", "courseAttr",
+        "credits", "remaining", "capacity", "selectedCount", "teacherName",
+        "weeksText", "timeText", "classroom", "groupName", "majorDirection",
+        "className", "seqNo", "note", "selectable", "conflict", "conflictsWith",
+    )
+    return {k: it.get(k) for k in keep if k in it}
+
+
+def _resolve_xk_round(cache, zbid="", xkid="", xklb="", round_kw=""):
+    """解析选课轮次（缺省时实时 GET AccessToXk 匹配）。"""
+    zbid = (zbid or "").strip()
+    xkid = (xkid or "").strip()
+    xklb = (xklb or "").strip()
+    round_kw = (round_kw or "").strip()
+    if zbid and xkid and xklb:
+        return {
+            "jx0502zbid": zbid,
+            "jx0502id": xkid,
+            "xklb": xklb,
+            "entryPath": _build_xk_entry_path(zbid, xkid, xklb),
+        }, 0
+
+    center_html, size = request(
+        cache, "xk-rounds", None,
+        path_override=XK_CENTER_PATH, method_override="GET",
+    )
+    rounds, _ = parse_xk_center(center_html)
+    if not rounds:
+        raise RuntimeError("当前没有开放的正式选课轮次")
+
+    if zbid:
+        hit = next((r for r in rounds if r.get("jx0502zbid") == zbid), None)
+        if not hit:
+            avail = "、".join("%s(%s)" % (r.get("stageType") or r.get("category"), r.get("jx0502zbid")) for r in rounds)
+            raise RuntimeError("未找到 jx0502zbid=%s；当前开放轮次：%s" % (zbid, avail))
+        return hit, size
+
+    if round_kw:
+        kw = round_kw.lower()
+        hits = [
+            r for r in rounds
+            if kw in (r.get("stageType") or "").lower()
+            or kw in (r.get("category") or "").lower()
+            or kw in (r.get("stage") or "").lower()
+        ]
+        if len(hits) == 1:
+            return hits[0], size
+        exact = [r for r in hits if kw == (r.get("stageType") or "").lower()]
+        if len(exact) == 1:
+            return exact[0], size
+        if len(hits) > 1:
+            desc = "、".join("%s(%s)" % (r.get("stageType") or r.get("category"), r.get("jx0502zbid")) for r in hits)
+            raise RuntimeError("轮次关键词「%s」命中多个轮次，请指定更精确的名称或 jx0502zbid：%s" % (round_kw, desc))
+        avail = "、".join("%s(%s)" % (r.get("stageType") or r.get("category"), r.get("jx0502zbid")) for r in rounds)
+        raise RuntimeError("未找到匹配「%s」的选课轮次；当前开放轮次：%s" % (round_kw, avail))
+
+    raise RuntimeError(
+        "请指定 --round 或 --zbid；当前开放轮次：%s"
+        % "、".join("%s(%s)" % (r.get("stageType") or r.get("category"), r.get("jx0502zbid")) for r in rounds)
+    )
+
+
+def _fetch_xk_info_once_retry(cache, entry_path):
+    """只读 GET getXkInfo：遇瞬时 502/ServiceDown 轻量重试 1 次（写操作绝不重试）。"""
+    try:
+        return request(
+            cache, "xk-courses", None,
+            path_override=entry_path, method_override="GET",
+            referer_override=XK_CENTER_PATH,
+        )
+    except ServiceDown:
+        time.sleep(1.0)
+        return request(
+            cache, "xk-courses", None,
+            path_override=entry_path, method_override="GET",
+            referer_override=XK_CENTER_PATH,
+        )
+
+
+def _build_enroll_form(meta, target):
+    return {
+        "jx0502id": meta.get("jx0502id") or "",
+        "jx0404id": target["jx0404id"],
+        "jx0502zbid": meta.get("jx0502zbid") or "",
+        "xf": target.get("credits") or "",
+        "kch": target.get("courseNo") or "",
+        "zxs": target.get("hours") or "",
+        "kcsx": target.get("kcsx") or "",
+        "szkcfl": target.get("szkcfl") or "",
+        "kkzcmx": target.get("kkzcmx") or "",
+        "kcsjmx": target.get("kcsjmx") or "",
+    }
+
+
 def annotate_conflicts(items, my_courses):
     """对照个人课表为课程检索结果标注冲突（同星期 + 节次重叠 + 周次交集非空）。"""
     mine = my_courses or []
@@ -843,14 +1301,14 @@ def do_capture(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("kind", choices=list(ROUTES) + ["schedule", "page", "classrooms", "plan", "xk-rounds", "courses"])
+    ap.add_argument("kind", choices=list(ROUTES) + ["schedule", "page", "classrooms", "plan", "xk-rounds", "courses", "xk-courses", "xk-enroll", "xk-drop"])
     ap.add_argument("--out", default="")
     ap.add_argument("--cache", default=DEFAULT_CACHE)
     ap.add_argument("--auto-capture", action="store_true")
     ap.add_argument("--semester", default="", help="开课学期，如 2026-2027-1；空=全部")
     ap.add_argument("--course", default="", help="课程名称关键词")
-    ap.add_argument("--teacher", default="", help="kind=courses 时的教师姓名关键词")
-    ap.add_argument("--classroom", default="", help="kind=courses 时的教室关键词")
+    ap.add_argument("--teacher", default="", help="教师姓名关键词")
+    ap.add_argument("--classroom", default="", help="教室关键词")
     ap.add_argument("--dept", default="", help="kind=courses 时的开课院系代码（kkyx）")
     ap.add_argument("--student-dept", default="", help="kind=courses 时的上课院系代码（skyx）")
     ap.add_argument("--attr", default="", help="kind=courses 时的课程属性代码（zzdKcSX：1/2/3/4/5/6/9）")
@@ -859,8 +1317,16 @@ def main():
     ap.add_argument("--period-start", type=int, default=0, help="kind=courses 时的起始节次")
     ap.add_argument("--period-end", type=int, default=0, help="kind=courses 时的结束节次")
     ap.add_argument("--check-conflicts", action="store_true", help="kind=courses 时对照当前个人课表检测冲突")
-    ap.add_argument("--only-no-conflict", action="store_true", help="kind=courses 时仅保留无冲突课程")
-    ap.add_argument("--limit", type=int, default=50, help="kind=courses 时返回条数上限（默认 50，最大 200）")
+    ap.add_argument("--only-no-conflict", action="store_true", help="仅保留无冲突课程")
+    ap.add_argument("--only-available", action="store_true", help="kind=xk-courses 时仅保留可选且余量>0的课程")
+    ap.add_argument("--no-selected", action="store_true", help="kind=xk-courses 时不返回已选课程列表")
+    ap.add_argument("--round", dest="xk_round", default="", help="选课轮次关键词（如 通识 / 必修 / 专业选修 / 个性）")
+    ap.add_argument("--zbid", default="", help="选课轮次 jx0502zbid")
+    ap.add_argument("--xkid", default="", help="选课轮次 jx0502id")
+    ap.add_argument("--xklb", default="", help="选课轮次 xklb")
+    ap.add_argument("--jx0404id", default="", help="教学班 ID（kind=xk-enroll / xk-drop）")
+    ap.add_argument("--confirm", action="store_true", help="确认执行单次选课/退选 POST（默认仅预览）")
+    ap.add_argument("--limit", type=int, default=50, help="返回条数上限（默认 50，最大 200）")
     ap.add_argument("--path", default="", help="kind=page 时的站内路径，必须 /njlgdx/ 开头")
     ap.add_argument("--method", default="GET", help="kind=page 时的请求方法 GET/POST")
     ap.add_argument("--data", default="", help="kind=page 时的 POST 表单，形如 a=1&b=2")
@@ -918,6 +1384,27 @@ def main():
                 raise PermissionError("没有 cookie 缓存：%s" % args.cache)
             cache = json.load(open(args.cache, encoding="utf-8"))
             return request(cache, "page", form, path_override=p, method_override=args.method)
+    elif args.kind == "xk-courses":
+        def attempt():
+            if not os.path.exists(args.cache):
+                raise PermissionError("没有 cookie 缓存：%s" % args.cache)
+            cache = json.load(open(args.cache, encoding="utf-8"))
+            rnd, s1 = _resolve_xk_round(cache, args.zbid, args.xkid, args.xklb, args.xk_round)
+            info_html, s2 = _fetch_xk_info_once_retry(cache, rnd["entryPath"])
+            return (rnd, info_html), s1 + s2
+    elif args.kind in ("xk-enroll", "xk-drop"):
+        target_id = (args.jx0404id or "").strip()
+        if not target_id:
+            sys.stderr.write("kind=%s 必须指定 --jx0404id\n" % args.kind)
+            return 3
+
+        def attempt():
+            if not os.path.exists(args.cache):
+                raise PermissionError("没有 cookie 缓存：%s" % args.cache)
+            cache = json.load(open(args.cache, encoding="utf-8"))
+            rnd, s1 = _resolve_xk_round(cache, args.zbid, args.xkid, args.xklb, args.xk_round)
+            info_html, s2 = _fetch_xk_info_once_retry(cache, rnd["entryPath"])
+            return (cache, rnd, info_html), s1 + s2
     elif args.kind == "xk-rounds":
 
         def attempt():
@@ -1089,6 +1576,229 @@ def main():
             "preselect": preselect,
             "notices": notices,
         })
+    elif args.kind == "xk-courses":
+        rnd, info_html = text
+        parsed = parse_xk_info(info_html)
+        if parsed["blocked"]:
+            payload.update({
+                "round": rnd,
+                "blocked": True,
+                "notice": parsed["notice"],
+                "title": "",
+                "totalAvailable": 0,
+                "totalMatched": 0,
+                "count": 0,
+                "conflictCount": 0,
+                "available": [],
+                "selectedCount": 0,
+                "selected": [],
+            })
+        else:
+            selected = parsed["selected"]
+            selected_ids = {s["jx0404id"] for s in selected}
+            avail = [it for it in parsed["available"] if it["jx0404id"] not in selected_ids]
+            annotate_xk_conflicts(avail, selected)
+            total_available = len(avail)
+
+            c_kw = args.course.strip().lower()
+            t_kw = args.teacher.strip().lower()
+            r_kw = args.classroom.strip().lower()
+            if c_kw:
+                avail = [
+                    it for it in avail
+                    if c_kw in it["courseName"].lower() or c_kw in it["courseNo"].lower()
+                ]
+            if t_kw:
+                avail = [it for it in avail if t_kw in it["teacherName"].lower()]
+            if r_kw:
+                avail = [
+                    it for it in avail
+                    if r_kw in it["classroom"].lower() or r_kw in it.get("campusExtra", "").lower()
+                ]
+            if args.only_available:
+                def _has_seat(v):
+                    if isinstance(v, int):
+                        return v > 0
+                    return str(v).isdigit() and int(v) > 0
+                avail = [it for it in avail if it["selectable"] and _has_seat(it.get("remaining"))]
+            conflict_count = sum(1 for it in avail if it.get("conflict"))
+            if args.only_no_conflict:
+                avail = [it for it in avail if not it.get("conflict")]
+
+            limit = max(1, min(args.limit if args.limit else 50, 200))
+            total_matched = len(avail)
+            shown = [_public_xk_course(it) for it in avail[:limit]]
+            payload.update({
+                "round": rnd,
+                "blocked": False,
+                "notice": parsed["notice"],
+                "title": parsed["meta"].get("title", ""),
+                "jx0502zbid": parsed["meta"].get("jx0502zbid") or rnd.get("jx0502zbid", ""),
+                "jx0502id": parsed["meta"].get("jx0502id") or rnd.get("jx0502id", ""),
+                "totalAvailable": total_available,
+                "totalMatched": total_matched,
+                "count": len(shown),
+                "conflictCount": conflict_count,
+                "available": shown,
+                "selectedCount": len(selected),
+                "selected": [] if args.no_selected else selected,
+            })
+    elif args.kind == "xk-enroll":
+        cache, rnd, info_html = text
+        parsed = parse_xk_info(info_html)
+        if parsed["blocked"]:
+            payload.update({
+                "ok": False, "preview": not args.confirm, "submitted": False,
+                "action": "enroll", "blocked": True, "round": rnd,
+                "message": parsed["notice"] or "当前无法进入该选课轮次",
+            })
+        else:
+            meta = parsed["meta"]
+            selected = parsed["selected"]
+            target_id = args.jx0404id.strip()
+            already = next((s for s in selected if s["jx0404id"] == target_id), None)
+            if already:
+                payload.update({
+                    "ok": False, "preview": not args.confirm, "submitted": False,
+                    "action": "enroll", "alreadySelected": True, "round": rnd,
+                    "jx0404id": target_id, "courseName": already["courseName"],
+                    "message": "该教学班已在已选课程列表中",
+                })
+            else:
+                target = next((it for it in parsed["available"] if it["jx0404id"] == target_id), None)
+                if not target:
+                    sys.stderr.write("未在该选课轮次的可选列表中找到 jx0404id=%s\n" % target_id)
+                    return 3
+                annotate_xk_conflicts([target], selected)
+                rem = target.get("remaining")
+                has_seat = (isinstance(rem, int) and rem > 0) or (str(rem).isdigit() and int(rem) > 0)
+                if not args.confirm:
+                    payload.update({
+                        "ok": True,
+                        "preview": True,
+                        "submitted": False,
+                        "action": "enroll",
+                        "round": rnd,
+                        "course": _public_xk_course(target),
+                        "canSubmit": bool(target["selectable"] and has_seat),
+                        "message": "预览模式：未提交选课。请核对课程、余量与冲突后，传入 confirm=true 执行单次选课。",
+                    })
+                elif not target["selectable"]:
+                    payload.update({
+                        "ok": False,
+                        "preview": False,
+                        "submitted": False,
+                        "action": "enroll",
+                        "round": rnd,
+                        "course": _public_xk_course(target),
+                        "message": "该课程当前不可选（选课按钮已禁用），已拦截提交。",
+                    })
+                else:
+                    form = _build_enroll_form(meta, target)
+                    try:
+                        resp = request_json(cache, XK_ENROLL_PATH, form, referer=rnd["entryPath"])
+                    except PermissionError as e:
+                        sys.stderr.write("%s\n" % e)
+                        return 2
+                    except ServiceDown as e:
+                        sys.stderr.write("服务端不可用：%s\n" % e)
+                        return 4
+                    except NetworkDown as e:
+                        sys.stderr.write("网络层故障：%s\n" % e)
+                        return 5
+                    except Exception as e:
+                        sys.stderr.write("选课提交失败：%s\n" % e)
+                        return 3
+                    flag1 = resp.get("flag1")
+                    msg = _to_str(resp.get("msgContent") or resp.get("msg") or "")
+                    session_expired = str(flag1) in ("2", "3") or bool(resp.get("cacheFlag"))
+                    ok = (not session_expired) and bool(resp.get("xkFlag"))
+                    payload.update({
+                        "ok": ok,
+                        "preview": False,
+                        "submitted": True,
+                        "action": "enroll",
+                        "round": rnd,
+                        "jx0404id": target_id,
+                        "courseName": target["courseName"],
+                        "sessionExpired": session_expired,
+                        "message": msg,
+                        "raw": resp,
+                    })
+    elif args.kind == "xk-drop":
+        cache, rnd, info_html = text
+        parsed = parse_xk_info(info_html)
+        if parsed["blocked"]:
+            payload.update({
+                "ok": False, "preview": not args.confirm, "submitted": False,
+                "action": "drop", "blocked": True, "round": rnd,
+                "message": parsed["notice"] or "当前无法进入该选课轮次",
+            })
+        else:
+            meta = parsed["meta"]
+            target_id = args.jx0404id.strip()
+            target = next((s for s in parsed["selected"] if s["jx0404id"] == target_id), None)
+            if not target:
+                sys.stderr.write("未在已选课程列表中找到 jx0404id=%s\n" % target_id)
+                return 3
+            if not args.confirm:
+                payload.update({
+                    "ok": True,
+                    "preview": True,
+                    "submitted": False,
+                    "action": "drop",
+                    "round": rnd,
+                    "course": target,
+                    "canDrop": bool(target["canDrop"]),
+                    "message": "预览模式：未提交退选。退选操作不可逆（可能无法重新选回），请核对后传入 confirm=true 执行单次退选。",
+                })
+            elif not target["canDrop"]:
+                payload.update({
+                    "ok": False,
+                    "preview": False,
+                    "submitted": False,
+                    "action": "drop",
+                    "round": rnd,
+                    "course": target,
+                    "canDrop": False,
+                    "message": "该课程为不可退选课程（预置/锁定），已拦截退选请求。",
+                })
+            else:
+                form = {
+                    "jx0502id": meta.get("jx0502id") or "",
+                    "jx0404id": target_id,
+                    "jx0502zbid": meta.get("jx0502zbid") or "",
+                }
+                try:
+                    resp = request_json(cache, XK_DROP_PATH, form, referer=rnd["entryPath"])
+                except PermissionError as e:
+                    sys.stderr.write("%s\n" % e)
+                    return 2
+                except ServiceDown as e:
+                    sys.stderr.write("服务端不可用：%s\n" % e)
+                    return 4
+                except NetworkDown as e:
+                    sys.stderr.write("网络层故障：%s\n" % e)
+                    return 5
+                except Exception as e:
+                    sys.stderr.write("退选提交失败：%s\n" % e)
+                    return 3
+                flag1 = resp.get("flag1")
+                msg = _to_str(resp.get("msgContent") or resp.get("msg") or "")
+                session_expired = str(flag1) in ("2", "3") or bool(resp.get("cacheFlag"))
+                ok = (not session_expired) and bool(resp.get("txFlag"))
+                payload.update({
+                    "ok": ok,
+                    "preview": False,
+                    "submitted": True,
+                    "action": "drop",
+                    "round": rnd,
+                    "jx0404id": target_id,
+                    "courseName": target["courseName"],
+                    "sessionExpired": session_expired,
+                    "message": msg,
+                    "raw": resp,
+                })
     elif args.kind == "courses":
         grid_html, my_courses, conflict_checked, conflict_skipped = text
         items = parse_course_grid(grid_html)

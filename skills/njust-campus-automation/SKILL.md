@@ -13,7 +13,7 @@ description: 南京理工大学（NJUST）校园自动化的配置、运维与�
 |---|---|---|
 | 职责 | **问**：课表、成绩、考试、学籍、培养方案、空闲教室、选课轮次、全校课程检索与冲突检查、社团、志愿时长；交互式操作 | **跑**：无人值守同步（日历 / 备忘录）、launchd 定时、首次配置、体检排障 |
 | 触发 | 用户随问随答 | 用户要「配置 / 定时 / 同步 / 修好」 |
-| 特点 | 秒级、只读为主、18 个 tool（v2.1.0） | 有副作用、耗时、不适合阻塞会话 |
+| 特点 | 秒级、21 个 tool（v2.2.0，写操作须二次确认） | 有副作用、耗时、不适合阻塞会话 |
 
 规则：
 - 用户只想**查**东西 → 用 MCP 工具（如 `jw_schedule`），别跑脚本。
@@ -117,7 +117,7 @@ doctor 检查依赖、`~/.config/njust/*` 权限与新鲜度（不读内容）�
 - `~/.config/njust/` 下 `credential.json`、`cas-jar.txt`、`jw-cookie.json`、`auth-cache.json`、`zhtw-menu.json`、`exam-template.json`、`grades-snapshot.json` 一律 **`chmod 600`**；`doctor.sh` / `jw_status` 会报过宽权限。
 - **绝不在回复、日志、stdout、commit 里输出**密码、`CASTGC`、`H-Zove-Token`、cookie、完整学号 / 身份证。调试只打印头名与长度。唯一允许落盘 token 的位置是 `~/.config/njust/auth-cache.json`（0600）。
 - 本仓库是**公开仓库**：不提交凭据 / cookie / 真实学号 / Apple ID / `data/*.json`；脚本里不硬编码用户名（launchd 前缀用 `com.$(id -un)`）。提交前 `python3 -m unittest discover -s tests` 会扫描 PII。
-- 登录只代表访问能力，**不代表授权**提交、选课、退课、缴费等写操作；本 skill 与 MCP 全是只读 + 写本机日历 / 备忘录。`v2.1.0` 新增的 `jw_xk_rounds`（查开放正选/预选轮次）与 `jw_course_search`（检索全校课程目录并自动做个人课表冲突检查）严格只读——**不做并发抢课、不绕过验证码、不静默选课 / 退课**。zhtw 的报名 / 审核按钮不要碰。
+- 登录只代表访问能力，**不代表授权**静默提交选课、退课、缴费等写操作。`v2.2.0` 的 `jw_xk_rounds` / `jw_xk_courses` / `jw_course_search` 严格只读；`jw_xk_enroll` 与 `jw_xk_drop` 强制两段式确认（默认 `confirm=false` 仅预览，必须经用户明确点头确认具体教学班后才可传 `confirm=true` 单次提交）——**不做并发抢课、不绕过验证码、不静默选课 / 退课**。zhtw 的报名 / 审核按钮不要碰。
 - 不绕验证码；出现验证码 / 扫码 / 短信时交还用户（ego-browser 控制权交接流程）。
 
 ## 6. 深度参考（按需读取）
