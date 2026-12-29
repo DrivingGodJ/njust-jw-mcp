@@ -671,12 +671,16 @@ def parse_xk_preselect(html_text):
     return rounds, notices
 
 
+_BR_SPLIT_RE = re.compile(r"(?i)<br\s*/?>|\r?\n")
+
+
 def parse_week_ranges(text):
-    """将 '(4-6,8-15,17-18周)' 或 '4-6,8-18周' 展开为升序去重周次列表。"""
+    """将 '(4-6,8-15,17-18周)' 或 '4-6,8-18周'（可含 <br />）展开为升序去重周次列表。"""
     if not text:
         return []
+    norm = _BR_SPLIT_RE.sub(",", text)
     norm = (
-        text.replace("（", "(")
+        norm.replace("（", "(")
         .replace("）", ")")
         .replace("，", ",")
         .replace("–", "-")
@@ -954,67 +958,140 @@ def parse_xk_info(html_text):
     }
 
 
-def parse_xk_time_slots(weeks_text, time_text, kkzcmx="", kcsjmx=""):
-    """解析选课记录的 (weeks_set, slots_set[(weekday, period_num)])。"""
-    weeks = set()
-    if kkzcmx:
-        for tok in kkzcmx.split(","):
-            tok = tok.strip()
-            if tok.isdigit() and int(tok) > 0:
-                weeks.add(int(tok))
-    if not weeks and weeks_text:
-        weeks = set(parse_week_ranges(weeks_text))
-
+def _parse_time_seg_slots(text):
     slots = set()
-    if kcsjmx:
-        for tok in kcsjmx.split(","):
-            tok = tok.strip()
-            if tok.isdigit() and len(tok) >= 3:
-                wd = int(tok[0])
-                p = int(tok[1:])
-                if 1 <= wd <= 7 and p > 0:
-                    slots.add((wd, p))
-    if not slots and time_text:
-        for m in _TIME_SEG_RE.finditer(time_text):
-            wd = _WD_NAME_MAP.get(m.group(1), 0)
-            p1 = int(m.group(2))
-            p2 = int(m.group(3)) if m.group(3) else p1
-            if p1 > p2:
-                p1, p2 = p2, p1
-            if 1 <= wd <= 7:
-                for p in range(p1, p2 + 1):
-                    slots.add((wd, p))
+    for m in _TIME_SEG_RE.finditer(text or ""):
+        wd = _WD_NAME_MAP.get(m.group(1), 0)
+        p1 = int(m.group(2))
+        p2 = int(m.group(3)) if m.group(3) else p1
+        if p1 > p2:
+            p1, p2 = p2, p1
+        if 1 <= wd <= 7:
+            for p in range(p1, p2 + 1):
+                slots.add((wd, p))
+    return slots
+
+
+def _parse_kkzcmx_weeks(kkzcmx):
+    weeks = set()
+    for tok in (kkzcmx or "").split(","):
+        tok = tok.strip()
+        if tok.isdigit() and int(tok) > 0:
+            weeks.add(int(tok))
+    return weeks
+
+
+def _parse_kcsjmx_slots(kcsjmx):
+    slots = set()
+    for tok in (kcsjmx or "").split(","):
+        tok = tok.strip()
+        if tok.isdigit() and len(tok) >= 3:
+            wd = int(tok[0])
+            p = int(tok[1:])
+            if 1 <= wd <= 7 and p > 0:
+                slots.add((wd, p))
+    return slots
+
+
+def parse_xk_time_segments(weeks_text, time_text, kkzcmx="", kcsjmx=""):
+    """解析选课记录的多时段列表 [(weeks_set, slots_set[(weekday, period_num)])]。
+
+    优先按 <br /> 切分 weeks_text 与 time_text 并逐段配对，避免：
+    1) 带 <br /> 的 weeksText 无法被 parse_week_ranges 解析导致漏报冲突；
+    2) 强智对多时段课程截断 kcsjmx（只留最后一段）导致漏报前段冲突；
+    3) 对多段周次做笛卡尔积导致跨段误报冲突。
+    仅在 time_text 无法解析出有效时段时，才回退到 kkzcmx / kcsjmx。
+    """
+    w_parts = [p.strip() for p in _BR_SPLIT_RE.split(weeks_text or "") if p.strip()]
+    t_parts = [p.strip() for p in _BR_SPLIT_RE.split(time_text or "") if p.strip()]
+    t_parsed = [(tp, _parse_time_seg_slots(tp)) for tp in t_parts]
+    t_valid = [(tp, sl) for tp, sl in t_parsed if sl]
+
+    segments = []
+    if t_valid:
+        if len(w_parts) == len(t_parts):
+            for wp, (_, sl) in zip(w_parts, t_parsed):
+                if not sl:
+                    continue
+                ws = set(parse_week_ranges(wp))
+                if ws:
+                    segments.append((ws, sl))
+        elif len(w_parts) == 1:
+            ws = set(parse_week_ranges(w_parts[0]))
+            if ws:
+                for _, sl in t_valid:
+                    segments.append((ws, sl))
+        elif len(w_parts) > 1:
+            ws = set()
+            for wp in w_parts:
+                ws.update(parse_week_ranges(wp))
+            if ws:
+                for _, sl in t_valid:
+                    segments.append((ws, sl))
+        elif kkzcmx:
+            ws = _parse_kkzcmx_weeks(kkzcmx)
+            if ws:
+                for _, sl in t_valid:
+                    segments.append((ws, sl))
+
+    if not segments:
+        ws = _parse_kkzcmx_weeks(kkzcmx)
+        if not ws and weeks_text:
+            ws = set(parse_week_ranges(weeks_text))
+        sl = _parse_kcsjmx_slots(kcsjmx)
+        if not sl and time_text:
+            sl = _parse_time_seg_slots(time_text)
+        if ws and sl:
+            segments.append((ws, sl))
+
+    return segments
+
+
+def parse_xk_time_slots(weeks_text, time_text, kkzcmx="", kcsjmx=""):
+    """解析选课记录的 (weeks_set, slots_set[(weekday, period_num)])（多时段并集）。"""
+    weeks = set()
+    slots = set()
+    for ws, sl in parse_xk_time_segments(weeks_text, time_text, kkzcmx, kcsjmx):
+        weeks.update(ws)
+        slots.update(sl)
     return weeks, slots
 
 
 def annotate_xk_conflicts(available, selected):
-    """为选课内页可选课程标注与已选课程的时间冲突。"""
+    """为选课内页可选课程标注与已选课程的时间冲突（逐段配对检测）。"""
     sel_parsed = []
     for s in selected or []:
-        sw, ss = parse_xk_time_slots(s.get("weeksText", ""), s.get("timeText", ""))
-        sel_parsed.append((s, sw, ss))
+        segs = parse_xk_time_segments(s.get("weeksText", ""), s.get("timeText", ""))
+        sel_parsed.append((s, segs))
 
     for it in available or []:
-        iw, islots = parse_xk_time_slots(
+        i_segs = parse_xk_time_segments(
             it.get("weeksText", ""),
             it.get("timeText", ""),
             it.get("kkzcmx", ""),
             it.get("kcsjmx", ""),
         )
         hits = []
-        if iw and islots:
-            for s, sw, ss in sel_parsed:
+        if i_segs:
+            for s, s_segs in sel_parsed:
                 if s.get("jx0404id") == it.get("jx0404id"):
                     continue
-                ow = sorted(iw & sw)
-                oslots = sorted(islots & ss)
-                if ow and oslots:
+                ow_all = set()
+                oslots_all = set()
+                for iw, islots in i_segs:
+                    for sw, ss in s_segs:
+                        ow = iw & sw
+                        oslots = islots & ss
+                        if ow and oslots:
+                            ow_all.update(ow)
+                            oslots_all.update(oslots)
+                if ow_all and oslots_all:
                     hits.append({
                         "courseName": s.get("courseName", ""),
                         "jx0404id": s.get("jx0404id", ""),
                         "timeText": s.get("timeText", ""),
-                        "overlapWeeks": ow,
-                        "overlapSlots": ["周%s第%d节" % (WD[w - 1], p) for w, p in oslots],
+                        "overlapWeeks": sorted(ow_all),
+                        "overlapSlots": ["周%s第%d节" % (WD[w - 1], p) for w, p in sorted(oslots_all)],
                     })
         it["conflict"] = bool(hits)
         it["conflictsWith"] = hits
@@ -1026,7 +1103,7 @@ def _public_xk_course(it):
     keep = (
         "jx0404id", "courseNo", "courseName", "department", "courseAttr",
         "credits", "remaining", "capacity", "selectedCount", "teacherName",
-        "weeksText", "timeText", "classroom", "groupName", "majorDirection",
+        "weeksText", "timeText", "classroom", "campusExtra", "groupName", "majorDirection",
         "className", "seqNo", "note", "selectable", "conflict", "conflictsWith",
     )
     return {k: it.get(k) for k in keep if k in it}

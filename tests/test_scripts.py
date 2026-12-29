@@ -1300,6 +1300,90 @@ class TestCourseSelectionHelpers(unittest.TestCase):
         self.assertEqual(parsed["available"][0]["conflictsWith"][0]["courseName"], "已选必修")
         self.assertFalse(parsed["available"][1]["conflict"])
 
+    def test_parse_xk_multiline_br_segments_and_truncated_kcsjmx(self):
+        mod = self._load_fetch_jw_data()
+        selected = [
+            {
+                "jx0404id": "S_HIST",
+                "courseName": "工业设计史",
+                "weeksText": "9-11<br />1-5<br />9-11<br />1-5",
+                "timeText": "星期一(04-05小节)<br />星期二(06-07小节)<br />星期三(04-05小节)<br />星期四(08-09小节)",
+            },
+            {
+                "jx0404id": "S_PRAC",
+                "courseName": "工程实践（Ⅰ）",
+                "weeksText": "4-5,7<br />4-5,7<br />4-5,7",
+                "timeText": "星期四(11-13小节)<br />星期五(11-13小节)<br />星期六(01-13小节)",
+            },
+            {
+                "jx0404id": "S_PE",
+                "courseName": "体育（Ⅱ）",
+                "weeksText": "1-16",
+                "timeText": "星期一(08-09小节)",
+            },
+        ]
+        available = [
+            # 1) 1-5周 周四 08-09 -> 与工业设计史第4段冲突
+            {
+                "jx0404id": "A_HIT_HIST",
+                "courseName": "冲突周四课",
+                "weeksText": "1-5",
+                "timeText": "星期四(08-09小节)",
+                "kkzcmx": ",1,2,3,4,5,",
+                "kcsjmx": ",408,409,",
+            },
+            # 2) 9-11周 周四 08-09 -> 工业设计史 9-11周 在周一/周三，不能误报笛卡尔积冲突
+            {
+                "jx0404id": "A_MISS_HIST",
+                "courseName": "不冲突周四课",
+                "weeksText": "9-11",
+                "timeText": "星期四(08-09小节)",
+                "kkzcmx": ",9,10,11,",
+                "kcsjmx": ",408,409,",
+            },
+            # 3) 5-14周 周四 11-13 -> 与工程实践（Ⅰ）冲突（5,7周）
+            {
+                "jx0404id": "A_HIT_PRAC",
+                "courseName": "技术创新管理",
+                "weeksText": "5-14",
+                "timeText": "星期四(11-13小节)",
+                "kkzcmx": ",5,6,7,8,9,10,11,12,13,14,",
+                "kcsjmx": ",411,412,413,",
+            },
+            # 4) 多时段但强智截断 kcsjmx 只留最后一段（周四04-05），仍必须识别周一08-09与体育冲突
+            {
+                "jx0404id": "A_TRUNC",
+                "courseName": "数值分析",
+                "weeksText": "1-14<br />1-14",
+                "timeText": "星期一(08-09小节)<br />星期四(04-05小节)",
+                "kkzcmx": ",1,2,3,4,5,6,7,8,9,10,11,12,13,14,",
+                "kcsjmx": ",404,405,",
+                "classroom": "",
+                "campusExtra": "教室：设计学院实验室",
+            },
+        ]
+        mod.annotate_xk_conflicts(available, selected)
+        by_id = {x["jx0404id"]: x for x in available}
+
+        self.assertTrue(by_id["A_HIT_HIST"]["conflict"])
+        self.assertEqual(by_id["A_HIT_HIST"]["conflictsWith"][0]["courseName"], "工业设计史")
+        self.assertEqual(by_id["A_HIT_HIST"]["conflictsWith"][0]["overlapWeeks"], [1, 2, 3, 4, 5])
+
+        self.assertFalse(by_id["A_MISS_HIST"]["conflict"])
+
+        self.assertTrue(by_id["A_HIT_PRAC"]["conflict"])
+        self.assertEqual(by_id["A_HIT_PRAC"]["conflictsWith"][0]["courseName"], "工程实践（Ⅰ）")
+        self.assertEqual(by_id["A_HIT_PRAC"]["conflictsWith"][0]["overlapWeeks"], [5, 7])
+
+        self.assertTrue(by_id["A_TRUNC"]["conflict"])
+        self.assertEqual(by_id["A_TRUNC"]["conflictsWith"][0]["courseName"], "体育（Ⅱ）")
+        self.assertEqual(by_id["A_TRUNC"]["conflictsWith"][0]["overlapSlots"], ["周一第8节", "周一第9节"])
+
+        pub = mod._public_xk_course(by_id["A_TRUNC"])
+        self.assertEqual(pub.get("campusExtra"), "教室：设计学院实验室")
+        # 兼容直接传入含 <br /> 的 weeksText
+        self.assertEqual(mod.parse_week_ranges("4-5,7<br />9-10"), [4, 5, 7, 9, 10])
+
     def test_xk_courses_enroll_drop_mock_e2e(self):
         recorded_posts = []
         center_html = """

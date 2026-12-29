@@ -337,12 +337,16 @@ function formatXkCourses(data) {
         : '[无冲突]';
     const rem = it.remaining !== '' && it.remaining != null ? `余${it.remaining}` : '';
     const cap = it.capacity !== '' && it.capacity != null ? `/${it.capacity}` : '';
-    lines.push(`- ${tag} ${it.courseName} (${it.jx0404id})  ${it.credits}学分  ${rem}${cap}  ${it.teacherName}  ${it.weeksText}周 ${it.timeText}  ${it.classroom}`);
+    const wkText = String(it.weeksText || '').replace(/<br\s*\/?>/gi, ' / ');
+    const tmText = String(it.timeText || '').replace(/<br\s*\/?>/gi, ' / ');
+    const place = it.classroom || it.campusExtra || '';
+    lines.push(`- ${tag} ${it.courseName} (${it.jx0404id})  ${it.credits}学分  ${rem}${cap}  ${it.teacherName}  ${wkText}周 ${tmText}  ${place}`);
   }
   if ((data.selected || []).length) {
     lines.push('已选课程：');
     for (const s of data.selected) {
-      lines.push(`- ${s.canDrop ? '[可退]' : '[锁定]'} ${s.courseName} (${s.jx0404id})  ${s.credits}学分  ${s.teacherName}  ${s.timeText}  ${s.classroom}`);
+      const sTime = String(s.timeText || '').replace(/<br\s*\/?>/gi, ' / ');
+      lines.push(`- ${s.canDrop ? '[可退]' : '[锁定]'} ${s.courseName} (${s.jx0404id})  ${s.credits}学分  ${s.teacherName}  ${sTime}  ${s.classroom}`);
     }
   }
   return lines.join('\n');
