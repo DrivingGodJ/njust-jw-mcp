@@ -1453,6 +1453,136 @@ class TestCourseSelectionHelpers(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_xk_readonly_502_retry_and_write_no_retry(self):
+        center_html = """
+        <script>
+        var tmpKc = Array();
+        tmpKc[0]="2026-2027-2"; tmpKc[1]="任选课"; tmpKc[2]="一选"; tmpKc[3]="通识教育选修课";
+        tmpKc[4]="2026-12-29 06:30"; tmpKc[5]="2027-01-04 11:00";
+        tmpKc[6]="507"; tmpKc[7]="103"; tmpKc[8]="6";
+        xkkcData[0] = tmpKc;
+        </script>
+        """.encode("utf-8")
+        pre_html = "<html><body>暂无预选</body></html>".encode("utf-8")
+        info_html = """
+        <input type="hidden" name="jx0502id" id="jx0502id" value="103"/>
+        <input type="hidden" name="jx0502zbid" id="jx0502zbid" value="507"/>
+        <script>
+        var xkkcData = new Array(); var yxkcData = new Array();
+        var tmpKc = Array();
+        tmpKc[1]="模拟课程"; tmpKc[2]="通识部"; tmpKc[3]="通选"; tmpKc[4]="2.0";
+        tmpKc[5]=10; tmpKc[6]=40; tmpKc[7]="王老师"; tmpKc[8]="1-8";
+        tmpKc[9]="星期三(08-09小节)"; tmpKc[10]="致远A101"; tmpKc[11]="B001";
+        tmpKc[12]="88002233"; tmpKc[14]="3"; tmpKc[15]="32.0"; tmpKc[20]="C1";
+        tmpKc[21]=",1,2,3,4,5,6,7,8,"; tmpKc[22]=",308,309,"; tmpKc[29]=30; tmpKc[30]=0;
+        xkkcData[0] = tmpKc;
+        </script>
+        """.encode("utf-8")
+
+        state = {
+            "center_fails": 0,
+            "pre_fails": 0,
+            "center_hits": 0,
+            "pre_hits": 0,
+            "post_hits": 0,
+        }
+
+        class _RetryHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.startswith("/njlgdx/xk/AccessToXk"):
+                    state["center_hits"] += 1
+                    if state["center_fails"] > 0:
+                        state["center_fails"] -= 1
+                        self.send_response(502)
+                        self.end_headers()
+                        self.wfile.write(b"Bad Gateway")
+                        return
+                    data = center_html
+                elif self.path.startswith("/njlgdx/xkgl/xsyxgl"):
+                    state["pre_hits"] += 1
+                    if state["pre_fails"] > 0:
+                        state["pre_fails"] -= 1
+                        self.send_response(502)
+                        self.end_headers()
+                        self.wfile.write(b"Bad Gateway")
+                        return
+                    data = pre_html
+                elif self.path.startswith("/njlgdx/xk/getXkInfo"):
+                    data = info_html
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self):
+                if self.path == "/njlgdx/xk/processXk":
+                    state["post_hits"] += 1
+                    self.send_response(502)
+                    self.end_headers()
+                    self.wfile.write(b"Bad Gateway")
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RetryHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache = os.path.join(tmp, "jw-cookie.json")
+                with open(cache, "w", encoding="utf-8") as f:
+                    json.dump({"cookies": [{"domain": "bkjw.njust.edu.cn", "name": "JSESSIONID", "value": "mock"}]}, f)
+                env = os.environ.copy()
+                env["NJUST_BKJW_BASE"] = "http://127.0.0.1:%d" % srv.server_address[1]
+                script = os.path.join(SCRIPTS_DIR, "fetch-jw-data.py")
+
+                def run_raw(*args):
+                    return subprocess.run(
+                        [sys.executable, script] + list(args) + ["--cache", cache],
+                        capture_output=True, text=True, env=env, timeout=15,
+                    )
+
+                # 1. AccessToXk 与 xsyxgl_list 各瞬态 502 一次：xk-rounds 应自动恢复
+                state.update({"center_fails": 1, "pre_fails": 1, "center_hits": 0, "pre_hits": 0, "post_hits": 0})
+                r1 = run_raw("xk-rounds")
+                self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
+                self.assertEqual(state["center_hits"], 2)
+                self.assertEqual(state["pre_hits"], 2)
+                d1 = json.loads(r1.stdout)
+                self.assertTrue(d1["hasOpenRound"])
+                self.assertEqual(d1["formalCount"], 1)
+
+                # 2. _resolve_xk_round 走 AccessToXk 瞬态 502 一次：xk-courses --round 应自动恢复
+                state.update({"center_fails": 1, "pre_fails": 0, "center_hits": 0, "pre_hits": 0, "post_hits": 0})
+                r2 = run_raw("xk-courses", "--round", "通识")
+                self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+                self.assertEqual(state["center_hits"], 2)
+                d2 = json.loads(r2.stdout)
+                self.assertEqual(d2["count"], 1)
+                self.assertEqual(d2["available"][0]["jx0404id"], "B001")
+
+                # 3. AccessToXk 连续 2 次 502：只重试 1 次（总计 2 次），仍返回退出码 4
+                state.update({"center_fails": 5, "pre_fails": 0, "center_hits": 0, "pre_hits": 0, "post_hits": 0})
+                r3 = run_raw("xk-rounds")
+                self.assertEqual(r3.returncode, 4, r3.stderr + r3.stdout)
+                self.assertEqual(state["center_hits"], 2)
+
+                # 4. processXk 写请求遇 502：绝不重试（仅 1 次 POST），返回退出码 4
+                state.update({"center_fails": 0, "pre_fails": 0, "center_hits": 0, "pre_hits": 0, "post_hits": 0})
+                r4 = run_raw("xk-enroll", "--zbid", "507", "--xkid", "103", "--xklb", "6", "--jx0404id", "B001", "--confirm")
+                self.assertEqual(r4.returncode, 4, r4.stderr + r4.stdout)
+                self.assertEqual(state["post_hits"], 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 class TestPublicRepoHygiene(unittest.TestCase):
     def test_no_pii_or_secrets_in_repo_files(self):

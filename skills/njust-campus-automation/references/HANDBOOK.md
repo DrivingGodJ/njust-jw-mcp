@@ -944,8 +944,8 @@ python3 scripts/build-study-hall.py --dry      # 只看结果不写文件
 
 `v2.1.0` 起新增选课查询，`v2.2.0` 补齐选课中心余量/已选/冲突检查与两段式强确认选课/退选：
 
-- `jw_xk_rounds`（`fetch-jw-data.py xk-rounds`）：只读 `GET` 查询当前开放的正选 / 预选轮次与系统通知（已适配强智多行 `tmpKc` 块）。
+- `jw_xk_rounds`（`fetch-jw-data.py xk-rounds`）：只读 `GET` 查询当前开放的正选 / 预选轮次与系统通知（已适配强智多行 `tmpKc` 块；`AccessToXk` / `xsyxgl` 遇瞬态 502 错误页均轻量重试 1 次）。
 - `jw_course_search`（`fetch-jw-data.py courses`）：只读查询全校课程开课目录，并可自动与当前个人课表做时间冲突检查（至少需提供一个筛选条件）。
-- `jw_xk_courses`（`fetch-jw-data.py xk-courses`）：只读 `GET` 查询指定轮次的可选课程余量、已选课程（含 `isNoDrop` / `canDrop` 锁定状态）及课表冲突；自动解码 GBK 限制提示，瞬态 502 错误页仅重试 1 次。
+- `jw_xk_courses`（`fetch-jw-data.py xk-courses`）：只读 `GET` 查询指定轮次的可选课程余量、已选课程（含 `isNoDrop` / `canDrop` 锁定状态）及课表冲突；自动解码 GBK 限制提示，只读入口（`AccessToXk` / `getXkInfo`）遇瞬态 502 错误页均轻量重试 1 次。
 - `jw_xk_enroll`（`fetch-jw-data.py xk-enroll`）/ `jw_xk_drop`（`fetch-jw-data.py xk-drop`）：**两段式强确认**。默认 `confirm=false` 仅做只读预检预览（不发写请求）；仅当用户在当前任务明确确认具体教学班 `jx0404id` 后传 `confirm=true`，才单次 `POST` 提交 `/njlgdx/xk/processXk` 或 `/njlgdx/xk/processTx`（无重试）。
 - **明确禁止**：不做并发抢课、不绕过验证码、不静默执行选课 / 退课或提交任何表单；退选时遇 `isNoDrop=1` 锁定课程直接阻止。

@@ -1032,6 +1032,24 @@ def _public_xk_course(it):
     return {k: it.get(k) for k in keep if k in it}
 
 
+def _get_readonly_once_retry(cache, kind, path_override, referer_override=None, delay=1.0):
+    """只读 GET：遇瞬态 502/ServiceDown 轻量重试 1 次（写操作绝不重试）。"""
+    try:
+        return request(
+            cache, kind, None,
+            path_override=path_override, method_override="GET",
+            referer_override=referer_override,
+        )
+    except ServiceDown:
+        if delay > 0:
+            time.sleep(delay)
+        return request(
+            cache, kind, None,
+            path_override=path_override, method_override="GET",
+            referer_override=referer_override,
+        )
+
+
 def _resolve_xk_round(cache, zbid="", xkid="", xklb="", round_kw=""):
     """解析选课轮次（缺省时实时 GET AccessToXk 匹配）。"""
     zbid = (zbid or "").strip()
@@ -1046,10 +1064,7 @@ def _resolve_xk_round(cache, zbid="", xkid="", xklb="", round_kw=""):
             "entryPath": _build_xk_entry_path(zbid, xkid, xklb),
         }, 0
 
-    center_html, size = request(
-        cache, "xk-rounds", None,
-        path_override=XK_CENTER_PATH, method_override="GET",
-    )
+    center_html, size = _get_readonly_once_retry(cache, "xk-rounds", XK_CENTER_PATH)
     rounds, _ = parse_xk_center(center_html)
     if not rounds:
         raise RuntimeError("当前没有开放的正式选课轮次")
@@ -1087,20 +1102,10 @@ def _resolve_xk_round(cache, zbid="", xkid="", xklb="", round_kw=""):
 
 
 def _fetch_xk_info_once_retry(cache, entry_path):
-    """只读 GET getXkInfo：遇瞬时 502/ServiceDown 轻量重试 1 次（写操作绝不重试）。"""
-    try:
-        return request(
-            cache, "xk-courses", None,
-            path_override=entry_path, method_override="GET",
-            referer_override=XK_CENTER_PATH,
-        )
-    except ServiceDown:
-        time.sleep(1.0)
-        return request(
-            cache, "xk-courses", None,
-            path_override=entry_path, method_override="GET",
-            referer_override=XK_CENTER_PATH,
-        )
+    """只读 GET getXkInfo：遇瞬态 502/ServiceDown 轻量重试 1 次（写操作绝不重试）。"""
+    return _get_readonly_once_retry(
+        cache, "xk-courses", entry_path, referer_override=XK_CENTER_PATH,
+    )
 
 
 def _build_enroll_form(meta, target):
@@ -1411,14 +1416,8 @@ def main():
             if not os.path.exists(args.cache):
                 raise PermissionError("没有 cookie 缓存：%s" % args.cache)
             cache = json.load(open(args.cache, encoding="utf-8"))
-            center_html, s1 = request(
-                cache, "xk-rounds", None,
-                path_override=XK_CENTER_PATH, method_override="GET",
-            )
-            pre_html, s2 = request(
-                cache, "xk-rounds", None,
-                path_override=XK_PRESELECT_PATH, method_override="GET",
-            )
+            center_html, s1 = _get_readonly_once_retry(cache, "xk-rounds", XK_CENTER_PATH)
+            pre_html, s2 = _get_readonly_once_retry(cache, "xk-rounds", XK_PRESELECT_PATH)
             return (center_html, pre_html), s1 + s2
     elif args.kind == "courses":
         if not any(
